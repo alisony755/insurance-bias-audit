@@ -1,0 +1,12 @@
+[project]
+name = "insurance-bias-audit"
+version = "0.1.0"
+description = "CS1720 AI insurance bias audit"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.2,<3.0",
+    "numpy>=1.26",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
