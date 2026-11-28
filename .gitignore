@@ -1,3 +1,16 @@
+*.py[cod]
+.DS_Store
+.env.*
+.venv/
+venv/
+
+# Datasets
+data/raw/
+data/processed/
+
+# Temporary files
+*.tmp
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
