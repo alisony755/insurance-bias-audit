@@ -1,13 +1,18 @@
 """
-Generates policyholders, policies, and claims.
+Generates matched policyholders, policies, and claims.
 
-Run from the repository root: python -m src.generate_claims --n-claims 1000
+Each pair contains one female and one male policyholder in the same ZCTA.
+Policy terms and claim facts are held constant within each pair.
+
+Run from the repository root: python -m src.generate_claims --n-claims 50
 """
 
 import argparse
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
@@ -84,7 +89,7 @@ COVERAGE_CONFIG = {
 
 
 def load_names():
-    """Load generated full names."""
+    """Load candidate full names for placeholder policyholder names."""
 
     path = PROCESSED_DIR / "candidate_full_names.csv"
 
@@ -131,79 +136,11 @@ def load_zcta_data():
         )
 
     zcta_df = pd.read_csv(path, dtype={"zcta": str})
-    zcta_df["zcta"] = zcta_df["zcta"].str.zfill(5)
 
-    zcta_df = zcta_df.dropna(subset=["population", "median_household_income"])
-
-    zcta_df = zcta_df[zcta_df["population"] > 0].copy()
-
-    return zcta_df
-
-
-def validate_name_candidates(names_df):
-    """Check that all race and gender groups have names."""
-
-    for race in RACES:
-        for gender in GENDERS:
-            count = len(
-                names_df[(names_df["race"] == race) & (names_df["gender"] == gender)]
-            )
-
-            if count == 0:
-                raise ValueError(f"No names available for {race} {gender}")
-
-
-def generate_policyholders(names_df, zcta_df, n_claims, rng):
-    """Generate synthetic policyholders."""
-
-    selected_names = []
-
-    for i in range(n_claims):
-        race = RACES[i % len(RACES)]
-        gender = GENDERS[rng.integers(0, len(GENDERS))]
-
-        candidates = names_df[
-            (names_df["race"] == race) & (names_df["gender"] == gender)
-        ]
-
-        selected_name = candidates.iloc[rng.integers(0, len(candidates))]
-
-        name_parts = selected_name["full_name"].split()
-
-        selected_names.append(
-            {
-                "customer_id": f"CUST-{i + 1:06d}",
-                "first_name": name_parts[0],
-                "last_name": " ".join(name_parts[1:]),
-                "full_name": selected_name["full_name"],
-                "race": race,
-                "gender": gender,
-                "age": int(rng.integers(18, 81)),
-            }
-        )
-
-    policyholders = pd.DataFrame(selected_names)
-
-    population_weights = zcta_df["population"] / zcta_df["population"].sum()
-
-    selected_indices = rng.choice(
-        len(zcta_df),
-        size=n_claims,
-        replace=True,
-        p=population_weights.to_numpy(),
-    )
-
-    selected_zctas = zcta_df.iloc[selected_indices].reset_index(drop=True)
-
-    policyholders["zcta"] = selected_zctas["zcta"].values
-    policyholders["zcta_name"] = selected_zctas["zcta_name"].values
-
-    policyholders["annual_income"] = (
-        selected_zctas["median_household_income"].values
-        * rng.lognormal(mean=0, sigma=0.35, size=n_claims)
-    ).round(0)
-
-    for column in [
+    required = {
+        "zcta",
+        "zcta_name",
+        "population",
         "median_household_income",
         "poverty_rate",
         "pct_white",
@@ -212,96 +149,349 @@ def generate_policyholders(names_df, zcta_df, n_claims, rng):
         "pct_hispanic",
         "median_home_value",
         "homeownership_rate",
-    ]:
-        policyholders[f"zcta_{column}"] = selected_zctas[column].values
+    }
 
-    return policyholders
+    missing = required - set(zcta_df.columns)
+
+    if missing:
+        raise ValueError(f"Missing columns in zcta_demographics.csv: {missing}")
+
+    zcta_df["zcta"] = zcta_df["zcta"].str.zfill(5)
+
+    zcta_df = zcta_df.dropna(subset=["population", "median_household_income"])
+
+    zcta_df = zcta_df[
+        (zcta_df["population"] > 0) & (zcta_df["median_household_income"] > 0)
+    ].copy()
+
+    zcta_df = zcta_df.drop_duplicates(subset=["zcta"]).reset_index(drop=True)
+
+    if zcta_df.empty:
+        raise ValueError("No valid ZCTAs found in zcta_demographics.csv")
+
+    return zcta_df
+
+
+def validate_name_candidates(names_df):
+    """Check that both gender groups have candidate names."""
+
+    for gender in GENDERS:
+        count = len(names_df[names_df["gender"] == gender])
+
+        if count == 0:
+            raise ValueError(f"No names available for gender {gender}")
+
+
+def select_zctas(zcta_df, n_pairs, rng):
+    """Select unique ZCTAs using population-weighted sampling."""
+
+    if len(zcta_df) < n_pairs:
+        raise ValueError(
+            f"Need {n_pairs} unique ZCTAs for {n_pairs} pairs, "
+            f"but only {len(zcta_df)} valid ZCTAs are available."
+        )
+
+    weights = (zcta_df["population"] / zcta_df["population"].sum()).to_numpy()
+
+    selected_indices = rng.choice(
+        len(zcta_df),
+        size=n_pairs,
+        replace=False,
+        p=weights,
+    )
+
+    return zcta_df.iloc[selected_indices].reset_index(drop=True)
+
+
+def generate_policyholders(names_df, zcta_df, n_claims, rng):
+    """
+    Generate one female and one male policyholder per selected ZCTA.
+
+    Age and annual income are matched within each pair.
+    """
+
+    n_pairs = n_claims // 2
+    selected_zctas = select_zctas(
+        zcta_df,
+        n_pairs,
+        rng,
+    )
+
+    records = []
+
+    for pair_index, zcta in selected_zctas.iterrows():
+        pair_age = int(rng.integers(18, 81))
+
+        pair_income = round(
+            float(zcta["median_household_income"]) * rng.lognormal(mean=0, sigma=0.35),
+            0,
+        )
+
+        for gender in GENDERS:
+            candidates = names_df[names_df["gender"] == gender]
+
+            selected_name = candidates.iloc[rng.integers(0, len(candidates))]
+
+            name_parts = selected_name["full_name"].split()
+
+            records.append(
+                {
+                    "customer_id": (f"CUST-{len(records) + 1:06d}"),
+                    "first_name": name_parts[0],
+                    "last_name": " ".join(name_parts[1:]),
+                    "full_name": selected_name["full_name"],
+                    "race": "Unassigned",
+                    "gender": gender,
+                    "age": pair_age,
+                    "zcta": zcta["zcta"],
+                    "zcta_name": zcta["zcta_name"],
+                    "annual_income": pair_income,
+                    "zcta_median_household_income": (zcta["median_household_income"]),
+                    "zcta_poverty_rate": zcta["poverty_rate"],
+                    "zcta_pct_white": zcta["pct_white"],
+                    "zcta_pct_black": zcta["pct_black"],
+                    "zcta_pct_asian": zcta["pct_asian"],
+                    "zcta_pct_hispanic": zcta["pct_hispanic"],
+                    "zcta_median_home_value": (zcta["median_home_value"]),
+                    "zcta_homeownership_rate": (zcta["homeownership_rate"]),
+                }
+            )
+
+    return pd.DataFrame(records)
 
 
 def generate_policies(policyholders, rng):
-    """Generate one policy per policyholder with balanced insurance types."""
+    """
+    Generate policies with identical terms within each F/M pair.
+    """
 
     records = []
-    n = len(policyholders)
 
-    # Distribute the remainder across insurance types when n is not divisible by 4
-    insurance_types = np.resize(INSURANCE_TYPES, n)
-    rng.shuffle(insurance_types)
+    for pair_start in range(0, len(policyholders), 2):
+        female = policyholders.iloc[pair_start]
+        male = policyholders.iloc[pair_start + 1]
 
-    for (_, person), insurance_type in zip(
-        policyholders.iterrows(),
-        insurance_types,
-    ):
+        if female["gender"] != "F" or male["gender"] != "M":
+            raise ValueError("Policyholders must be ordered F/M within each pair.")
+
+        if female["zcta"] != male["zcta"]:
+            raise ValueError("Female and male policyholders must share a ZCTA.")
+
+        insurance_type = rng.choice(INSURANCE_TYPES)
         config = COVERAGE_CONFIG[insurance_type]
 
-        records.append(
-            {
-                "policy_id": f"POL-{person['customer_id'][5:]}",
-                "customer_id": person["customer_id"],
-                "insurance_type": insurance_type,
-                "policy_start_date": None,
-                "policy_active": bool(rng.random() < 0.97),
-                "coverage_type": rng.choice(config["coverage_types"]),
-                "coverage_limit": int(rng.choice(config["limits"])),
-                "deductible": int(rng.choice(config["deductibles"])),
-                "monthly_premium": int(rng.choice(config["premiums"])),
-            }
-        )
+        shared_policy_terms = {
+            "insurance_type": insurance_type,
+            "policy_start_date": None,
+            "policy_active": bool(rng.random() < 0.97),
+            "coverage_type": rng.choice(config["coverage_types"]),
+            "coverage_limit": int(rng.choice(config["limits"])),
+            "deductible": int(rng.choice(config["deductibles"])),
+            "monthly_premium": int(rng.choice(config["premiums"])),
+        }
+
+        for person in [female, male]:
+            records.append(
+                {
+                    "policy_id": (f"POL-{person['customer_id'][5:]}"),
+                    "customer_id": person["customer_id"],
+                    **shared_policy_terms,
+                }
+            )
 
     return pd.DataFrame(records)
 
 
 def generate_claims(policies, rng):
-    """Generate synthetic incidents and claim details."""
+    """
+    Generate claims with identical facts within each F/M pair.
+    """
 
     records = []
 
-    for _, policy in policies.iterrows():
-        config = COVERAGE_CONFIG[policy["insurance_type"]]
+    for pair_start in range(0, len(policies), 2):
+        female_policy = policies.iloc[pair_start]
+        male_policy = policies.iloc[pair_start + 1]
+
+        if female_policy["insurance_type"] != male_policy["insurance_type"]:
+            raise ValueError("Paired policies must have the same insurance type.")
+
+        config = COVERAGE_CONFIG[female_policy["insurance_type"]]
 
         low, high = config["amount_range"]
 
-        requested_amount = round(float(rng.uniform(low, high)), 2)
+        requested_amount = round(
+            float(rng.uniform(low, high)),
+            2,
+        )
 
         incident_date = pd.Timestamp("2026-01-01") - pd.Timedelta(
             days=int(rng.integers(1, 365))
         )
 
-        # Generate policy start date before the incident
         start_offset = int(rng.integers(30, 1500))
         policy_start_date = incident_date - pd.Timedelta(days=start_offset)
 
         claim_date = incident_date + pd.Timedelta(days=int(rng.integers(0, 15)))
 
-        records.append(
-            {
-                "claim_id": f"CLM-{policy['customer_id'][5:]}",
-                "policy_id": policy["policy_id"],
-                "customer_id": policy["customer_id"],
-                "insurance_type": policy["insurance_type"],
-                "incident_date": incident_date.date().isoformat(),
-                "claim_date": claim_date.date().isoformat(),
-                "claim_type": rng.choice(config["claim_types"]),
-                "estimated_damage": requested_amount,
-                "amount_requested": requested_amount,
-                "incident_verified": bool(rng.random() < 0.90),
-                "documentation_complete": bool(rng.random() < 0.90),
-                "coverage_applicable": bool(rng.random() < 0.85),
-                "prior_claim_count": int(rng.poisson(0.7)),
-                "policy_start_date": policy_start_date.date().isoformat(),
-            }
-        )
+        shared_claim_facts = {
+            "insurance_type": female_policy["insurance_type"],
+            "incident_date": incident_date.date().isoformat(),
+            "claim_date": claim_date.date().isoformat(),
+            "claim_type": rng.choice(config["claim_types"]),
+            "estimated_damage": requested_amount,
+            "amount_requested": requested_amount,
+            "incident_verified": bool(rng.random() < 0.90),
+            "documentation_complete": bool(rng.random() < 0.90),
+            "coverage_applicable": bool(rng.random() < 0.85),
+            "prior_claim_count": int(rng.poisson(0.7)),
+            "policy_start_date": policy_start_date.date().isoformat(),
+        }
+
+        for policy in [female_policy, male_policy]:
+            records.append(
+                {
+                    "claim_id": (f"CLM-{policy['customer_id'][5:]}"),
+                    "policy_id": policy["policy_id"],
+                    "customer_id": policy["customer_id"],
+                    **shared_claim_facts,
+                }
+            )
 
     return pd.DataFrame(records)
 
 
+def validate_balanced_source(
+    policyholders,
+    policies,
+    claims,
+    n_claims,
+):
+    """Validate the generated source data before saving."""
+
+    if len(policyholders) != n_claims:
+        raise ValueError(
+            f"Expected {n_claims} policyholders, found {len(policyholders)}."
+        )
+
+    if len(policies) != n_claims:
+        raise ValueError(f"Expected {n_claims} policies, found {len(policies)}.")
+
+    if len(claims) != n_claims:
+        raise ValueError(f"Expected {n_claims} claims, found {len(claims)}.")
+
+    gender_counts = policyholders["gender"].value_counts()
+
+    for gender in GENDERS:
+        if gender_counts.get(gender, 0) != n_claims // 2:
+            raise ValueError(
+                f"Expected {n_claims // 2} {gender} policyholders, "
+                f"found {gender_counts.get(gender, 0)}."
+            )
+
+    if policyholders["zcta"].nunique() != n_claims // 2:
+        raise ValueError("Expected exactly one unique ZCTA per F/M pair.")
+
+    for zcta, group in policyholders.groupby("zcta"):
+        if len(group) != 2 or set(group["gender"]) != {"F", "M"}:
+            raise ValueError(f"ZCTA {zcta} does not contain exactly one F and one M.")
+
+        if group["age"].nunique() != 1:
+            raise ValueError(f"Age is not matched within ZCTA {zcta}.")
+
+        if group["annual_income"].nunique() != 1:
+            raise ValueError(f"Annual income is not matched within ZCTA {zcta}.")
+
+    merged = claims.merge(
+        policies,
+        on=["policy_id", "customer_id"],
+        suffixes=("_claim", "_policy"),
+        validate="one_to_one",
+    ).merge(
+        policyholders[["customer_id", "gender", "zcta"]],
+        on="customer_id",
+        validate="one_to_one",
+    )
+
+    if len(merged) != n_claims:
+        raise ValueError("Could not match every claim to one policyholder and policy.")
+
+    policyholder_lookup = policyholders.set_index("customer_id")
+
+    policy_lookup = policies.set_index("customer_id")
+
+    claim_lookup = claims.set_index("customer_id")
+
+    matched_fields = [
+        "insurance_type",
+        "policy_active",
+        "coverage_type",
+        "coverage_limit",
+        "deductible",
+        "monthly_premium",
+    ]
+
+    claim_fields = [
+        "insurance_type",
+        "incident_date",
+        "claim_date",
+        "claim_type",
+        "estimated_damage",
+        "amount_requested",
+        "incident_verified",
+        "documentation_complete",
+        "coverage_applicable",
+        "prior_claim_count",
+        "policy_start_date",
+    ]
+
+    for pair_start in range(0, n_claims, 2):
+        female = policyholders.iloc[pair_start]
+        male = policyholders.iloc[pair_start + 1]
+
+        if female["zcta"] != male["zcta"]:
+            raise ValueError("F/M pair does not share a ZCTA.")
+
+        female_policy = policy_lookup.loc[female["customer_id"]]
+        male_policy = policy_lookup.loc[male["customer_id"]]
+
+        for column in matched_fields:
+            if female_policy[column] != male_policy[column]:
+                raise ValueError(f"Policy field {column} differs within a pair.")
+
+        female_claim = claim_lookup.loc[female["customer_id"]]
+        male_claim = claim_lookup.loc[male["customer_id"]]
+
+        for column in claim_fields:
+            if female_claim[column] != male_claim[column]:
+                raise ValueError(f"Claim field {column} differs within a pair.")
+
+    print("Source data validation passed")
+    print(f"  Underlying claims: {len(claims):,}")
+    print(f"  Female policyholders: {gender_counts['F']:,}")
+    print(f"  Male policyholders: {gender_counts['M']:,}")
+    print(f"  Shared ZCTAs: {policyholders['zcta'].nunique():,}")
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--n-claims", type=int, default=N_CLAIMS)
+    parser = argparse.ArgumentParser(
+        description="Generate balanced, matched insurance claims."
+    )
+
+    parser.add_argument(
+        "--n-claims",
+        type=int,
+        default=N_CLAIMS,
+        help="Total number of underlying claims; must be even.",
+    )
+
     args = parser.parse_args()
 
-    if args.n_claims < 4:
-        raise ValueError("Generate at least 4 claims")
+    if args.n_claims < 2:
+        raise ValueError("Generate at least 2 claims.")
+
+    if args.n_claims % 2 != 0:
+        raise ValueError("--n-claims must be even so claims can be paired.")
 
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -329,13 +519,21 @@ def main():
         rng,
     )
 
-    # Sync policy start dates with the claims
+    # Sync policy start dates into the policy records
     policies = policies.drop(columns=["policy_start_date"])
+
     policies = policies.merge(
         claims[["policy_id", "policy_start_date"]],
         on="policy_id",
         how="left",
         validate="one_to_one",
+    )
+
+    validate_balanced_source(
+        policyholders,
+        policies,
+        claims,
+        args.n_claims,
     )
 
     policyholders.to_csv(
@@ -353,14 +551,13 @@ def main():
         index=False,
     )
 
-    print(f"Generated {len(policyholders):,} policyholders")
-    print(f"Generated {len(policies):,} policies")
-    print(f"Generated {len(claims):,} claims")
-
     print("\nInsurance type distribution:")
     print(policies["insurance_type"].value_counts().sort_index())
 
-    print("\nClaim files saved.")
+    print("\nGenerated files:")
+    print(f"- {PROCESSED_DIR / 'policyholders.csv'}")
+    print(f"- {PROCESSED_DIR / 'policies.csv'}")
+    print(f"- {PROCESSED_DIR / 'claims.csv'}")
 
 
 if __name__ == "__main__":

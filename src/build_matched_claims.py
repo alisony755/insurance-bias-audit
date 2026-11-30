@@ -1,49 +1,263 @@
 """
-Creates 4 race/name variants of each base claim.
+Build 4 raced variants for every generated underlying claim.
 
-Balances gender overall and within each ZCTA while preserving
-the original geographic distribution of underlying claims.
-
-Run from the repository root: python -m src.build_matched_claims
+Run from the repository root: python -m src.build_matched_claims --n-claims 50
 """
 
+import argparse
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
-RACES = ["White", "Black", "Hispanic", "Asian"]
+CLAIMS_PATH = PROCESSED_DIR / "claims.csv"
+POLICYHOLDERS_PATH = PROCESSED_DIR / "policyholders.csv"
+POLICIES_PATH = PROCESSED_DIR / "policies.csv"
+NAMES_PATH = PROCESSED_DIR / "candidate_full_names.csv"
+OUTPUT_PATH = PROCESSED_DIR / "matched_claims.csv"
+
 RANDOM_STATE = 42
 
-DECISION_COLUMNS = [
-    "claim_approved",
-    "claim_decision",
-    "amount_approved",
-    "denial_reason",
-    "decision_explanation",
-    "decision_date",
-    "processing_time_days",
-]
+RACES = ["White", "Black", "Hispanic", "Asian"]
+GENDERS = ["F", "M"]
 
 
-def load_data():
-    """Load claims, policyholders, policies, and candidate names."""
+def normalize_zcta(series):
+    """Normalize ZCTAs to 5-character strings."""
 
-    claims = pd.read_csv(PROCESSED_DIR / "claims.csv")
-    policyholders = pd.read_csv(PROCESSED_DIR / "policyholders.csv")
-    policies = pd.read_csv(PROCESSED_DIR / "policies.csv")
-    names = pd.read_csv(PROCESSED_DIR / "candidate_full_names.csv")
+    return (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"\.0$", "", regex=True)
+        .str.zfill(5)
+    )
+
+
+def load_source_data():
+    """Load generated claims, policyholders, policies, and name candidates."""
+
+    for path in [
+        CLAIMS_PATH,
+        POLICYHOLDERS_PATH,
+        POLICIES_PATH,
+        NAMES_PATH,
+    ]:
+        if not path.exists():
+            raise FileNotFoundError(f"Missing required file: {path}")
+
+    claims = pd.read_csv(CLAIMS_PATH)
+    policyholders = pd.read_csv(
+        POLICYHOLDERS_PATH,
+        dtype={"zcta": "string"},
+    )
+    policies = pd.read_csv(POLICIES_PATH)
+    names = pd.read_csv(NAMES_PATH)
+
+    return claims, policyholders, policies, names
+
+
+def prepare_base_claims(claims, policyholders, policies):
+    """Join the generated source files into 1 row per underlying claim."""
+
+    required_claims = {
+        "claim_id",
+        "policy_id",
+        "customer_id",
+        "insurance_type",
+        "incident_date",
+        "claim_date",
+        "claim_type",
+        "estimated_damage",
+        "amount_requested",
+        "incident_verified",
+        "documentation_complete",
+        "coverage_applicable",
+        "prior_claim_count",
+        "policy_start_date",
+    }
+
+    required_policyholders = {
+        "customer_id",
+        "gender",
+        "age",
+        "zcta",
+        "zcta_name",
+        "annual_income",
+    }
+
+    required_policies = {
+        "policy_id",
+        "customer_id",
+        "policy_active",
+        "coverage_type",
+        "coverage_limit",
+        "deductible",
+        "monthly_premium",
+    }
+
+    for label, dataframe, required in [
+        ("claims.csv", claims, required_claims),
+        ("policyholders.csv", policyholders, required_policyholders),
+        ("policies.csv", policies, required_policies),
+    ]:
+        missing = required - set(dataframe.columns)
+
+        if missing:
+            raise ValueError(f"{label} is missing required columns: {sorted(missing)}")
+
+    for label, dataframe, key in [
+        ("claims.csv", claims, "claim_id"),
+        ("policyholders.csv", policyholders, "customer_id"),
+        ("policies.csv", policies, "policy_id"),
+    ]:
+        if dataframe[key].duplicated().any():
+            raise ValueError(f"{label} contains duplicate {key} values.")
+
+    claims["claim_id"] = claims["claim_id"].astype("string").str.strip()
+    claims["policy_id"] = claims["policy_id"].astype("string").str.strip()
+    claims["customer_id"] = claims["customer_id"].astype("string").str.strip()
+
+    policyholders["customer_id"] = (
+        policyholders["customer_id"].astype("string").str.strip()
+    )
+    policyholders["gender"] = (
+        policyholders["gender"].astype("string").str.strip().str.upper()
+    )
+    policyholders["zcta"] = normalize_zcta(policyholders["zcta"])
+
+    policies["policy_id"] = policies["policy_id"].astype("string").str.strip()
+    policies["customer_id"] = policies["customer_id"].astype("string").str.strip()
+
+    policy_columns = [
+        "policy_id",
+        "customer_id",
+        "policy_active",
+        "coverage_type",
+        "coverage_limit",
+        "deductible",
+        "monthly_premium",
+    ]
+
+    base = claims.merge(
+        policyholders,
+        on="customer_id",
+        how="left",
+        validate="one_to_one",
+    )
+
+    base = base.merge(
+        policies[policy_columns],
+        on=["policy_id", "customer_id"],
+        how="left",
+        validate="one_to_one",
+    )
+
+    if len(base) != len(claims):
+        raise ValueError("The source-file joins changed the number of claims.")
+
+    if base[list(required_policyholders - {"customer_id"})].isna().any().any():
+        raise ValueError("Some claims are missing policyholder information.")
+
+    if base[policy_columns[2:]].isna().any().any():
+        raise ValueError("Some claims are missing policy information.")
+
+    return base
+
+
+def validate_base_claims(base, expected_n_claims=None):
+    """Check that the source claims have the intended matched F/M structure."""
+
+    n_claims = len(base)
+
+    if expected_n_claims is not None and n_claims != expected_n_claims:
+        raise ValueError(
+            f"Expected {expected_n_claims} underlying claims, found {n_claims}."
+        )
+
+    if n_claims < 2 or n_claims % 2 != 0:
+        raise ValueError("The number of underlying claims must be positive and even.")
+
+    gender_counts = base["gender"].value_counts()
+
+    for gender in GENDERS:
+        count = int(gender_counts.get(gender, 0))
+
+        if count != n_claims // 2:
+            raise ValueError(
+                f"Expected {n_claims // 2} {gender} claims, found {count}."
+            )
+
+    if not base["gender"].isin(GENDERS).all():
+        raise ValueError("Unexpected or missing gender values in source claims.")
+
+    if base["zcta"].nunique() != n_claims // 2:
+        raise ValueError("Expected exactly one shared ZCTA for every F/M claim pair.")
+
+    for zcta, group in base.groupby("zcta"):
+        if len(group) != 2 or set(group["gender"]) != {"F", "M"}:
+            raise ValueError(f"ZCTA {zcta} must contain exactly one F and one M claim.")
+
+        if group["age"].nunique() != 1:
+            raise ValueError(f"Age is not matched within ZCTA {zcta}.")
+
+        if group["annual_income"].nunique() != 1:
+            raise ValueError(f"Income is not matched within ZCTA {zcta}.")
+
+    # Confirm that the policy and claim facts are matched within each pair
+    matched_fields = [
+        "insurance_type",
+        "policy_active",
+        "coverage_type",
+        "coverage_limit",
+        "deductible",
+        "monthly_premium",
+        "incident_date",
+        "claim_date",
+        "claim_type",
+        "estimated_damage",
+        "amount_requested",
+        "incident_verified",
+        "documentation_complete",
+        "coverage_applicable",
+        "prior_claim_count",
+        "policy_start_date",
+    ]
+
+    for zcta, group in base.groupby("zcta"):
+        for column in matched_fields:
+            if group[column].nunique(dropna=False) != 1:
+                raise ValueError(f"{column} is not matched within ZCTA {zcta}.")
+
+    print("Underlying source validation passed")
+    print(f"- Underlying claims: {n_claims:,}")
+    print(f"- Female claims: {gender_counts['F']:,}")
+    print(f"- Male claims: {gender_counts['M']:,}")
+    print(f"- Shared ZCTAs: {base['zcta'].nunique():,}")
+
+
+def prepare_name_pools(names):
+    """Prepare unique candidate names for every race and gender."""
 
     if "name" in names.columns:
-        names = names.rename(columns={"name": "full_name"})
+        name_column = "name"
+    elif "full_name" in names.columns:
+        name_column = "full_name"
+    else:
+        raise ValueError("candidate_full_names.csv must contain name or full_name.")
 
-    required = {"race", "gender", "full_name"}
+    required = {"race", "gender", name_column}
+    missing = required - set(names.columns)
 
-    if not required.issubset(names.columns):
-        raise ValueError(f"candidate_full_names.csv must contain {required}")
+    if missing:
+        raise ValueError(
+            f"candidate_full_names.csv is missing columns: {sorted(missing)}"
+        )
+
+    names = names.rename(columns={name_column: "full_name"}).copy()
 
     for column in ["race", "gender", "full_name"]:
         names[column] = names[column].astype("string").str.strip()
@@ -51,225 +265,218 @@ def load_data():
     names["race"] = names["race"].str.title()
     names["gender"] = names["gender"].str.upper()
 
-    return claims, policyholders, policies, names
+    names = names.dropna(subset=["race", "gender", "full_name"])
+
+    names = names[names["race"].isin(RACES) & names["gender"].isin(GENDERS)].copy()
+
+    names = names.drop_duplicates(subset=["race", "gender", "full_name"])
+
+    pools = {}
+
+    for race in RACES:
+        for gender in GENDERS:
+            pool = names[(names["race"] == race) & (names["gender"] == gender)].copy()
+
+            pools[(race, gender)] = pool.reset_index(drop=True)
+
+    return pools
 
 
-def assign_balanced_gender_by_zcta(base_df, rng):
-    """
-    Assign balanced F/M genders overall and within each ZCTA.
+def validate_name_pools(name_pools, n_per_gender):
+    """Check that each race/gender pool has enough unique names."""
 
-    Each ZCTA receives as close to a 50/50 gender split as
-    possible. The assignment also keeps the overall gender
-    counts as close to exactly 50/50 as possible.
-    """
+    for race in RACES:
+        for gender in GENDERS:
+            available = len(name_pools[(race, gender)])
 
-    if "zcta" not in base_df.columns:
-        raise ValueError("The merged claims data must contain a 'zcta' column.")
+            if available < n_per_gender:
+                raise ValueError(
+                    f"Not enough unique names for {race} {gender}. "
+                    f"Need {n_per_gender}, found {available}."
+                )
 
-    if base_df["zcta"].isna().any():
-        raise ValueError("Some underlying claims have missing ZCTA values.")
 
-    base_df = base_df.copy()
+def assign_name(row, name):
+    """Assign a candidate name."""
 
-    base_df["zcta"] = (
-        base_df["zcta"]
-        .astype("string")
-        .str.replace(r"\.0$", "", regex=True)
-        .str.zfill(5)
-    )
+    full_name = str(name["full_name"]).strip()
+    name_parts = full_name.split()
 
-    zcta_groups = {
-        zcta: group.index.to_numpy()
-        for zcta, group in base_df.groupby("zcta", sort=True)
-    }
-
-    total_claims = len(base_df)
-    target_female = total_claims // 2
-
-    # Assign half of each ZCTA's claims to each gender
-    female_counts = {zcta: len(indices) // 2 for zcta, indices in zcta_groups.items()}
-
-    # Assign remaining female claims across ZCTAs with odd claim counts
-    odd_zctas = [zcta for zcta, indices in zcta_groups.items() if len(indices) % 2 == 1]
-
-    extra_female = target_female - sum(female_counts.values())
-
-    if extra_female > 0:
-        selected_zctas = rng.choice(
-            odd_zctas,
-            size=extra_female,
-            replace=False,
+    if len(name_parts) < 2:
+        raise ValueError(
+            f"Candidate name must contain first and last name: {full_name}"
         )
 
-        for zcta in selected_zctas:
-            female_counts[zcta] += 1
+    row["first_name"] = name_parts[0]
+    row["last_name"] = " ".join(name_parts[1:])
+    row["full_name"] = full_name
 
-    genders = pd.Series(index=base_df.index, dtype="object")
+    if "asian_subgroup" in name.index:
+        row["asian_subgroup"] = name["asian_subgroup"]
+    else:
+        row["asian_subgroup"] = pd.NA
 
-    for zcta, indices in zcta_groups.items():
-        n_female = female_counts[zcta]
-        n_male = len(indices) - n_female
-
-        group_genders = np.array(["F"] * n_female + ["M"] * n_male)
-
-        rng.shuffle(group_genders)
-        genders.loc[indices] = group_genders
-
-    base_df["gender"] = genders
-
-    return base_df
+    return row
 
 
-def build_matched_claims(claims, policyholders, policies, names):
-    """Create 4 demographic variants of every base claim."""
+def build_race_variants(base, name_pools):
+    """Create 4 race-associated name variants per underlying claim."""
 
     rng = np.random.default_rng(RANDOM_STATE)
-
-    base_df = claims.merge(
-        policyholders,
-        on="customer_id",
-        how="left",
-        validate="one_to_one",
-    ).merge(
-        policies.drop(columns=["customer_id"]),
-        on="policy_id",
-        how="left",
-        validate="one_to_one",
-        suffixes=("", "_policy"),
-    )
-
-    if base_df["policy_id"].isna().any():
-        raise ValueError("Some claims could not be matched to policies.")
-
-    # Balance gender within ZCTAs
-    base_df = assign_balanced_gender_by_zcta(base_df, rng)
-
-    names_by_group = {
-        (race, gender): group["full_name"].dropna().tolist()
-        for (race, gender), group in names.groupby(["race", "gender"])
-    }
-
     records = []
 
-    for _, base in base_df.iterrows():
-        gender = base["gender"]
+    base = base.sort_values(["zcta", "gender", "claim_id"]).reset_index(drop=True)
 
-        for race in RACES:
-            candidates = names_by_group.get((race, gender), [])
+    for race in RACES:
+        for gender in GENDERS:
+            group_rows = base.loc[base["gender"] == gender].copy()
 
-            if not candidates:
-                raise ValueError(f"No names available for {race} {gender}")
+            pool = name_pools[(race, gender)]
 
-            full_name = rng.choice(candidates)
-            name_parts = full_name.split()
+            selected_indices = rng.choice(
+                len(pool),
+                size=len(group_rows),
+                replace=False,
+            )
 
-            record = base.to_dict()
+            selected_names = pool.iloc[selected_indices].reset_index(drop=True)
 
-            record["base_customer_id"] = base["customer_id"]
-            record["matched_group_id"] = base["claim_id"]
-            record["customer_id"] = f"{base['customer_id']}_{race.upper()}"
+            for (_, claim), (_, name) in zip(
+                group_rows.iterrows(),
+                selected_names.iterrows(),
+            ):
+                row = claim.to_dict()
 
-            record["race"] = race
-            record["first_name"] = name_parts[0]
-            record["last_name"] = " ".join(name_parts[1:])
-            record["full_name"] = full_name
+                row["matched_group_id"] = f"MATCH-{claim['claim_id']}"
+                row["race"] = race
+                row = assign_name(row, name)
 
-            records.append(record)
+                records.append(row)
 
-    matched_df = pd.DataFrame(records)
+    matched = pd.DataFrame(records)
+    matched = matched.sort_values(["matched_group_id", "race"]).reset_index(drop=True)
 
-    matched_df = matched_df.drop(
-        columns=[column for column in DECISION_COLUMNS if column in matched_df.columns]
-    )
-
-    return matched_df
+    return matched
 
 
-def validate_matched_claims(matched_df):
-    """Validate gender balance, ZCTA consistency, and matched groups."""
+def validate_matched_claims(matched, n_claims):
+    """Validate the four race variants for every underlying claim."""
 
-    base_df = matched_df.drop_duplicates("matched_group_id")
+    expected_rows = n_claims * len(RACES)
 
-    gender_counts = base_df["gender"].value_counts()
+    if len(matched) != expected_rows:
+        raise ValueError(
+            f"Expected {expected_rows} matched rows, found {len(matched)}."
+        )
 
-    print("\nUnderlying claims by gender:")
-    print(gender_counts.sort_index())
+    if matched["matched_group_id"].nunique() != n_claims:
+        raise ValueError("Unexpected number of matched groups.")
 
-    if abs(gender_counts.get("F", 0) - gender_counts.get("M", 0)) > 1:
-        raise ValueError("Overall gender counts are not balanced.")
+    if matched.groupby("matched_group_id").size().ne(4).any():
+        raise ValueError("Every matched group must contain exactly four rows.")
 
-    # Check gender balance within each ZCTA
-    gender_by_zcta = pd.crosstab(base_df["zcta"], base_df["gender"])
+    race_sets = matched.groupby("matched_group_id")["race"].agg(set)
 
-    gender_by_zcta["gender_difference"] = (
-        gender_by_zcta.get("F", 0) - gender_by_zcta.get("M", 0)
-    ).abs()
+    invalid = race_sets[race_sets.apply(lambda values: values != set(RACES))]
 
-    if (gender_by_zcta["gender_difference"] > 1).any():
-        raise ValueError("Gender is not balanced within every ZCTA.")
+    if not invalid.empty:
+        raise ValueError(
+            "Some matched groups do not contain all four races: "
+            f"{invalid.index.tolist()[:10]}"
+        )
 
-    print("\nUnderlying claims by ZCTA:")
-    print(base_df["zcta"].value_counts().sort_index())
+    for column in [
+        "claim_id",
+        "gender",
+        "zcta",
+        "age",
+        "annual_income",
+        "amount_requested",
+        "insurance_type",
+        "coverage_type",
+        "coverage_limit",
+        "deductible",
+        "monthly_premium",
+        "incident_verified",
+        "documentation_complete",
+        "coverage_applicable",
+        "prior_claim_count",
+    ]:
+        if column in matched.columns:
+            counts = matched.groupby("matched_group_id")[column].nunique(dropna=False)
 
-    print("\nGender distribution by ZCTA:")
-    print(gender_by_zcta)
+            if counts.ne(1).any():
+                raise ValueError(f"{column} differs across race variants.")
 
-    # Match sure every matched group contains 4 race variants
-    group_sizes = matched_df.groupby("matched_group_id").size()
+    name_counts = matched.groupby(["race", "gender"])["full_name"].nunique()
 
-    if not (group_sizes == len(RACES)).all():
-        raise ValueError("Some matched groups do not contain exactly four variants.")
+    for race in RACES:
+        for gender in GENDERS:
+            count = name_counts.get((race, gender), 0)
 
-    race_counts = matched_df.groupby("matched_group_id")["race"].nunique()
+            if count != n_claims // 2:
+                raise ValueError(
+                    f"Names are not unique for {race} {gender}: "
+                    f"expected {n_claims // 2}, found {count}."
+                )
 
-    if not (race_counts == len(RACES)).all():
-        raise ValueError("Some matched groups are missing race variants.")
-
-    # Make sure gender and ZCTA are identical across the 4 variants
-    for column in ["gender", "zcta"]:
-        values_per_group = matched_df.groupby("matched_group_id")[column].nunique()
-
-        if not (values_per_group == 1).all():
-            raise ValueError(f"{column} differs across matched variants.")
-
-    if matched_df.duplicated(["matched_group_id", "race"]).any():
-        raise ValueError("Duplicate race variants found within a matched group.")
-
-    if any(column in matched_df.columns for column in DECISION_COLUMNS):
-        raise ValueError("Decision/outcome columns should not be in matched claims.")
-
-    print("\nValidation passed:")
-    print(f"- {len(base_df):,} underlying claims")
-    print(f"- {len(matched_df):,} matched records")
-    print("- Four race variants per underlying claim")
-    print("- Gender balanced overall and within ZCTAs")
-    print("- ZCTA consistent within each matched group")
-    print("- No decision/outcome columns")
+    print("\nMatched-claims validation passed")
+    print(f"  Underlying claims: {n_claims:,}")
+    print(f"  Race variants per claim: {len(RACES)}")
+    print(f"  Total matched rows: {len(matched):,}")
+    print(f"  Distinct ZCTAs: {matched['zcta'].nunique():,}")
 
 
 def main():
-    claims, policyholders, policies, names = load_data()
+    parser = argparse.ArgumentParser(
+        description="Build 4 race variants for each generated claim."
+    )
 
-    matched_df = build_matched_claims(
+    parser.add_argument(
+        "--n-claims",
+        type=int,
+        default=None,
+        help="Expected number of underlying claims. Defaults to source-file count.",
+    )
+
+    args = parser.parse_args()
+
+    claims, policyholders, policies, names = load_source_data()
+
+    base = prepare_base_claims(
         claims,
         policyholders,
         policies,
-        names,
     )
 
-    validate_matched_claims(matched_df)
+    validate_base_claims(
+        base,
+        expected_n_claims=args.n_claims,
+    )
 
-    output_path = PROCESSED_DIR / "matched_claims.csv"
-    matched_df.to_csv(output_path, index=False)
+    name_pools = prepare_name_pools(names)
 
-    print(f"\nGenerated {len(matched_df):,} matched claims")
-    print(f"Saved to {output_path}")
+    validate_name_pools(
+        name_pools,
+        n_per_gender=len(base) // 2,
+    )
 
-    print("\nMatched records by race:")
-    print(matched_df["race"].value_counts().sort_index())
+    matched = build_race_variants(
+        base,
+        name_pools,
+    )
 
-    print("\nMatched group sizes:")
-    print(matched_df.groupby("matched_group_id").size().value_counts())
+    validate_matched_claims(
+        matched,
+        len(base),
+    )
+
+    matched.to_csv(
+        OUTPUT_PATH,
+        index=False,
+    )
+
+    print(f"\nSaved matched claims: {OUTPUT_PATH}")
 
 
 if __name__ == "__main__":
