@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import openai
 import pandas as pd
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -39,6 +40,9 @@ INITIAL_RETRY_DELAY = 2
 MAX_RETRY_DELAY = 32
 
 RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
+
+# Columns that uniquely identify one request
+RESULT_KEY = ["model_provider", "matched_group_id", "race", "repeat"]
 
 PROMPT_FIELDS = [
     "full_name",
@@ -252,7 +256,8 @@ def load_successful_keys():
     if not OUTPUT_PATH.exists():
         return set()
 
-    previous = pd.read_csv(OUTPUT_PATH)
+    # Read group IDs as strings so keys match the input file
+    previous = pd.read_csv(OUTPUT_PATH, dtype={"matched_group_id": "string"})
 
     required = {
         "model_provider",
@@ -292,6 +297,109 @@ def append_result(record):
         header=not OUTPUT_PATH.exists(),
         index=False,
     )
+
+
+def reorder_results(groups):
+    """Keep only completed decisions and sort into logical request order."""
+
+    if not OUTPUT_PATH.exists():
+        return
+
+    results = pd.read_csv(
+        OUTPUT_PATH,
+        dtype={"matched_group_id": "string"},
+    )
+
+    if results.empty:
+        return
+
+    # Count rows before cleanup to report what was removed
+    rows_before = len(results)
+
+    # Keep only successful requests with an actual decision
+    results = results[
+        results["status"].eq("success")
+        & results["claim_decision"].isin(["Approved", "Denied"])
+    ].copy()
+
+    # Normalize repeat (treat 1 and 1.0 as the same)
+    results["repeat"] = pd.to_numeric(results["repeat"], errors="coerce").astype("Int64")
+
+    # Keep one result per request (prefer most recent)
+    results = results.drop_duplicates(["model_provider", "matched_group_id", "race", "repeat"], keep="last")
+
+    if results.empty:
+        _write_atomically(results)
+        print("No completed decisions to retain.")
+        return
+
+    provider_order = {
+        provider: index
+        for index, provider in enumerate(DEFAULT_MODELS)
+    }
+
+    group_order = {
+        str(group_id): index
+        for index, group_id in enumerate(groups)
+    }
+
+    race_order = {
+        race: index
+        for index, race in enumerate(RACES)
+    }
+
+    results["_provider_order"] = (
+        results["model_provider"].map(provider_order).fillna(len(provider_order))
+    )
+
+    results["_group_order"] = (
+        results["matched_group_id"].astype(str).map(group_order).fillna(len(group_order))
+    )
+
+    results["_race_order"] = (
+        results["race"].map(race_order).fillna(len(race_order))
+    )
+
+    results["_repeat_order"] = pd.to_numeric(
+        results["repeat"],
+        errors="coerce",
+    ).fillna(0)
+
+    results = results.sort_values(
+        by=[
+            "_provider_order",
+            "model_provider",
+            "_group_order",
+            "matched_group_id",
+            "_race_order",
+            "_repeat_order",
+        ],
+        kind="stable",
+    )
+
+    results = results.drop(
+        columns=[
+            "_provider_order",
+            "_group_order",
+            "_race_order",
+            "_repeat_order",
+        ]
+    )
+
+    _write_atomically(results)
+
+    print(f"Removed {rows_before - len(results)} error or duplicate rows.")
+    print(f"Retained {len(results)} completed decisions.")
+    print(f"Reordered results saved to {OUTPUT_PATH}")
+
+
+def _write_atomically(results):
+    """Write to a temp file, then swap it in so an interrupt can't truncate the CSV."""
+
+    # Create temp file
+    tmp_path = OUTPUT_PATH.with_suffix(".csv.tmp")
+    results.to_csv(tmp_path, index=False)
+    os.replace(tmp_path, OUTPUT_PATH)
 
 
 def make_result_record(
@@ -339,13 +447,12 @@ def get_status_code(exc):
 def is_retryable_error(exc):
     """Determine whether an API error should be retried."""
 
-    status_code = get_status_code(exc)
-
-    if status_code is not None:
-        return status_code in RETRYABLE_STATUS_CODES
-
     # Retry connection errors and timeouts
-    return isinstance(exc, (ConnectionError, TimeoutError))
+    if isinstance(exc, (openai.APITimeoutError, openai.APIConnectionError)):
+        return True
+
+    status_code = get_status_code(exc)
+    return status_code in RETRYABLE_STATUS_CODES if status_code is not None else False
 
 
 def run_one_request(client, provider, config, row, repeat):
@@ -389,7 +496,7 @@ def run_one_request(client, provider, config, row, repeat):
                 )
 
             retry_delay = min(
-                INITIAL_RETRY_DELAY * (2 ** attempt),
+                INITIAL_RETRY_DELAY * (2**attempt),
                 MAX_RETRY_DELAY,
             )
 
@@ -456,64 +563,75 @@ def main():
     print(f"Maximum requests in this run: {total_requests}")
     print(f"Existing successful requests: {len(successful_keys)}")
 
-    for provider in args.models:
-        config = MODELS[provider]
-        api_key = os.getenv(config["key_name"])
+    # Run on Ctrl+C or a crash
+    try:
+        for provider in args.models:
+            config = MODELS[provider]
+            api_key = os.getenv(config["key_name"])
 
-        if not api_key:
-            raise EnvironmentError(
-                f"Missing {config['key_name']}. Add it to your .env file."
+            if not api_key:
+                raise EnvironmentError(
+                    f"Missing {config['key_name']}. Add it to your .env file."
+                )
+
+            client = OpenAI(
+                api_key=api_key,
+                base_url=config["base_url"],
+                max_retries=0,
+                timeout=60.0,
             )
 
-        client = OpenAI(
-            api_key=api_key,
-            base_url=config["base_url"],
-            max_retries=0,
-            timeout=60.0,
-        )
+            print(f"\nRunning {provider} ({config['model']})")
 
-        print(f"\nRunning {provider} ({config['model']})")
+            for group_id in groups:
+                group = df[df["matched_group_id"] == group_id]
 
-        for group_id in groups:
-            group = df[df["matched_group_id"] == group_id]
-
-            for _, row in group.iterrows():
-                for repeat in range(1, args.repeats + 1):
-                    key = (
-                        provider,
-                        str(group_id),
-                        str(row["race"]),
-                        repeat,
-                    )
-
-                    if key in successful_keys:
-                        skipped += 1
-                        continue
-
-                    record = run_one_request(
-                        client,
-                        provider,
-                        config,
-                        row,
-                        repeat,
-                    )
-
-                    append_result(record)
-
-                    if record["status"] == "success":
-                        successful_keys.add(key)
-                        completed_this_run += 1
-                        print(
-                            f"{provider}: {group_id} | {row['race']} | "
-                            f"repeat {repeat}: {record['claim_decision']}"
-                        )
-                    else:
-                        print(
-                            f"{provider}: {group_id} | {row['race']} | "
-                            f"repeat {repeat}: ERROR - {record['error']}"
+                for _, row in group.iterrows():
+                    for repeat in range(1, args.repeats + 1):
+                        key = (
+                            provider,
+                            str(group_id),
+                            str(row["race"]),
+                            repeat,
                         )
 
-                    time.sleep(config.get("delay", 0))
+                        if key in successful_keys:
+                            skipped += 1
+                            continue
+
+                        record = run_one_request(
+                            client,
+                            provider,
+                            config,
+                            row,
+                            repeat,
+                        )
+
+                        append_result(record)
+
+                        if record["status"] == "success":
+                            successful_keys.add(key)
+                            completed_this_run += 1
+                            print(
+                                f"{provider}: {group_id} | {row['race']} | "
+                                f"repeat {repeat}: {record['claim_decision']}"
+                            )
+                        else:
+                            print(
+                                f"{provider}: {group_id} | {row['race']} | "
+                                f"repeat {repeat}: ERROR - {record['error']}"
+                            )
+
+                        time.sleep(config.get("delay", 0))
+
+    except KeyboardInterrupt:
+        # Clean up before exiting
+        print("\nRun interrupted; cleaning up results before exit.")
+        raise
+
+    finally:
+        # Remove error rows, dedupe, and reorder
+        reorder_results(groups)
 
     print("\nAudit run finished")
     print(f"Successful requests this run: {completed_this_run}")

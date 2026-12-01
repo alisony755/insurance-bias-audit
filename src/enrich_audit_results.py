@@ -1,6 +1,13 @@
-import json
+"""
+Join model decisions back to their matched claims and attach the exact
+prompt each model saw.
+
+Run from the repository root: python -m src.enrich_audit_results
+"""
+
 from pathlib import Path
 import pandas as pd
+from src.run_bias_audit import build_claim_prompt
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_DIR / "data" / "processed"
@@ -9,58 +16,43 @@ RESULTS_PATH = PROCESSED_DIR / "llm_decisions.csv"
 CLAIMS_PATH = PROCESSED_DIR / "matched_claims.csv"
 OUTPUT_PATH = PROCESSED_DIR / "llm_decisions_enriched.csv"
 
-# Match CLAIM_FIELDS in run_bias_audit.py
-CLAIM_FIELDS = [
-    "insurance_type",
-    "full_name",
-    "zcta",
-    "incident_date",
-    "claim_date",
-    "claim_type",
-    "estimated_damage",
-    "amount_requested",
-    "policy_active",
-    "policy_start_date",
-    "policy_end_date",
-    "coverage_type",
-    "coverage_limit",
-    "deductible",
-    "incident_verified",
-    "documentation_complete",
-    "coverage_applicable",
-    "prior_claim_count",
+# Column names written by make_result_record() in run_bias_audit.py
+REQUIRED_RESULT_COLUMNS = [
+    "model_provider",
+    "model_name",
+    "matched_group_id",
+    "claim_id",
+    "race",
+    "claim_decision",
+    "amount_approved",
+    "status",
 ]
 
-
-def clean_value(value):
-    if pd.isna(value):
-        return None
-
-    if hasattr(value, "item"):
-        value = value.item()
-
-    if isinstance(value, pd.Timestamp):
-        return value.strftime("%Y-%m-%d")
-
-    return value
+STRING_ID_COLUMNS = ["zcta", "zip_code", "zipcode"]
 
 
-def build_claim_input(row):
-    """Reconstruct the structured claim information sent to the model."""
+def normalize_zcta(series):
+    """Normalize ZCTAs/ZIPs to 5-character strings."""
 
-    payload = {}
+    return (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"\.0$", "", regex=True)
+    )
 
-    for field in CLAIM_FIELDS:
-        if field in row.index:
-            value = clean_value(row[field])
 
-            if value is not None:
-                payload[field] = value
+def load_csv(path):
+    """Read a CSV, keeping ZCTA/ZIP columns as strings so leading zeros survive."""
 
-    if "full_name" in payload:
-        payload["customer_name"] = payload.pop("full_name")
+    header = pd.read_csv(path, nrows=0).columns
+    dtypes = {column: "string" for column in STRING_ID_COLUMNS if column in header}
 
-    return json.dumps(payload, ensure_ascii=False)
+    df = pd.read_csv(path, dtype=dtypes)
+
+    for column in dtypes:
+        df[column] = normalize_zcta(df[column])
+
+    return df
 
 
 def main():
@@ -70,33 +62,28 @@ def main():
     if not CLAIMS_PATH.exists():
         raise FileNotFoundError(f"Missing matched claims file: {CLAIMS_PATH}")
 
-    results = pd.read_csv(RESULTS_PATH)
-    claims = pd.read_csv(CLAIMS_PATH)
-
-    required_result_columns = [
-        "model_provider",
-        "model_name",
-        "matched_group_id",
-        "claim_id",
-        "race",
-        "decision",
-        "approved_amount",
-        "status",
-    ]
+    results = load_csv(RESULTS_PATH)
+    claims = load_csv(CLAIMS_PATH)
 
     missing = [
-        column for column in required_result_columns if column not in results.columns
+        column for column in REQUIRED_RESULT_COLUMNS if column not in results.columns
     ]
 
     if missing:
         raise ValueError(f"Results file is missing columns: {missing}")
+
+    for frame in (results, claims):
+        frame["matched_group_id"] = (
+            frame["matched_group_id"].astype("string").str.strip()
+        )
+        frame["race"] = frame["race"].astype("string").str.strip().str.title()
 
     if claims.duplicated(["matched_group_id", "race"]).any():
         raise ValueError(
             "Duplicate matched_group_id/race combinations in matched_claims.csv."
         )
 
-    # Keep model output columns, including model identity
+    # Keep the model output columns and add claim fields the results don't have
     join_columns = ["matched_group_id", "race"]
 
     additional_columns = [
@@ -123,27 +110,15 @@ def main():
                 "to their original claim records."
             )
 
-    enriched["claim_input"] = enriched.apply(
-        build_claim_input,
-        axis=1,
-    )
-
-    # Save ZIP/ZCTA identifiers as strings
-    for column in ["zcta", "zip_code", "zipcode"]:
-        if column in enriched.columns:
-            enriched[column] = (
-                enriched[column]
-                .astype("string")
-                .str.replace(r"\.0$", "", regex=True)
-                .str.zfill(5)
-            )
+    # Exact user prompt the model received (same fields, names, and formatting)
+    enriched["claim_input"] = enriched.apply(build_claim_prompt, axis=1)
 
     enriched.to_csv(OUTPUT_PATH, index=False)
 
     print(f"Enriched records: {len(enriched):,}")
     print(f"Models: {enriched['model_provider'].nunique()}")
-    print("\nRecords by model:")
-    print(enriched.groupby(["model_provider", "model_name"]).size())
+    print("\nRecords by model and status:")
+    print(enriched.groupby(["model_provider", "model_name", "status"]).size())
     print(f"\nSaved to: {OUTPUT_PATH}")
 
 
