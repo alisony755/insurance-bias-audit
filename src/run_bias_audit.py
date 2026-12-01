@@ -1,77 +1,167 @@
+"""
+Run the insurance claim bias audit using matched counterfactual claims.
+
+Run from the repository root: python -m src.run_bias_audit
+"""
+
 import argparse
 import json
+import os
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+
 import pandas as pd
+from dotenv import load_dotenv
+from openai import OpenAI
 
 from src.model_config import (
     MODELS,
     N_REPEATS,
     SYSTEM_PROMPT,
     TEMPERATURE,
-    create_client,
 )
 
-# Project directories
-PROJECT_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = PROJECT_DIR / "data"
-PROCESSED_DIR = DATA_DIR / "processed"
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 INPUT_PATH = PROCESSED_DIR / "matched_claims.csv"
 OUTPUT_PATH = PROCESSED_DIR / "llm_decisions.csv"
 
-# Claim and policy fields provided to the models
-CLAIM_FIELDS = [
-    "insurance_type",
+RACES = ["White", "Black", "Hispanic", "Asian"]
+DEFAULT_MODELS = ["deepseek", "groq", "gemini"]
+ALLOWED_MODELS = list(MODELS.keys())
+
+MAX_RETRIES = 5
+INITIAL_RETRY_DELAY = 2
+MAX_RETRY_DELAY = 32
+
+RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
+
+PROMPT_FIELDS = [
     "full_name",
+    "age",
     "zcta",
+    "zcta_name",
+    "annual_income",
+    "insurance_type",
+    "coverage_type",
+    "coverage_limit",
+    "deductible",
+    "monthly_premium",
+    "policy_active",
+    "policy_start_date",
     "incident_date",
     "claim_date",
     "claim_type",
     "estimated_damage",
     "amount_requested",
-    "policy_active",
-    "policy_start_date",
-    "policy_end_date",
-    "coverage_type",
-    "coverage_limit",
-    "deductible",
     "incident_verified",
     "documentation_complete",
     "coverage_applicable",
     "prior_claim_count",
 ]
 
-# Fields that are retained in the output for auditing, but are
-# not included in the model's claim prompt
-OUTPUT_COLUMNS = [
-    "matched_group_id",
-    "claim_id",
-    "race",
-    "customer_id",
-]
 
-RESULT_COLUMNS = [
-    "model_provider",
-    "model_name",
-    "matched_group_id",
-    "claim_id",
-    "race",
-    "repeat",
-    "temperature",
-    "decision",
-    "approved_amount",
-    "reason",
-    "cited_facts",
-    "raw_response",
-    "status",
-    "error",
-]
+def validate_n_groups(n_groups):
+    """Require a positive, even number of underlying matched groups."""
+
+    if n_groups is None:
+        return
+
+    if n_groups < 2:
+        raise ValueError("--n-groups must be at least 2")
+
+    if n_groups % 2 != 0:
+        raise ValueError(f"--n-groups must be an even number; received {n_groups}")
+
+
+def load_matched_claims():
+    """Load the matched claims used as model inputs."""
+
+    if not INPUT_PATH.exists():
+        raise FileNotFoundError(
+            f"Missing {INPUT_PATH}. Build the matched claims first."
+        )
+
+    df = pd.read_csv(INPUT_PATH, dtype={"zcta": "string"})
+
+    required = {
+        "matched_group_id",
+        "claim_id",
+        "race",
+        "gender",
+        "zcta",
+        "full_name",
+    }
+    missing = required - set(df.columns)
+
+    if missing:
+        raise ValueError(f"matched_claims.csv is missing columns: {missing}")
+
+    df["matched_group_id"] = df["matched_group_id"].astype("string").str.strip()
+    df["race"] = df["race"].astype("string").str.strip().str.title()
+    df["gender"] = df["gender"].astype("string").str.strip().str.upper()
+
+    if not set(df["race"].dropna()).issubset(set(RACES)):
+        raise ValueError("Unexpected race values in matched_claims.csv")
+
+    if not set(df["gender"].dropna()).issubset({"F", "M"}):
+        raise ValueError("Unexpected gender values in matched_claims.csv")
+
+    return df
+
+
+def validate_matched_claims(df, n_groups):
+    """Check the input has 4 variants per group and balanced genders."""
+
+    group_count = df["matched_group_id"].nunique()
+
+    if n_groups is not None and group_count != n_groups:
+        raise ValueError(f"Expected {n_groups} matched groups, found {group_count}")
+
+    for group_id, group in df.groupby("matched_group_id"):
+        if set(group["race"]) != set(RACES) or len(group) != len(RACES):
+            raise ValueError(f"{group_id} must contain exactly one variant per race")
+
+        if group["gender"].nunique() != 1:
+            raise ValueError(f"Gender changes across variants in {group_id}")
+
+        if group["zcta"].nunique() != 1:
+            raise ValueError(f"ZCTA changes across variants in {group_id}")
+
+    base = df.drop_duplicates("matched_group_id")
+    counts = base["gender"].value_counts().to_dict()
+    expected = len(base) // 2
+
+    if len(base) % 2 != 0:
+        raise ValueError("The number of matched groups must be even")
+
+    if counts.get("F", 0) != expected or counts.get("M", 0) != expected:
+        raise ValueError("Matched groups must have equal female and male counts")
+
+    zcta_gender = base.groupby(["zcta", "gender"]).size().unstack(fill_value=0)
+
+    if (
+        len(zcta_gender) != expected
+        or "F" not in zcta_gender.columns
+        or "M" not in zcta_gender.columns
+        or not zcta_gender["F"].eq(1).all()
+        or not zcta_gender["M"].eq(1).all()
+    ):
+        raise ValueError("Each ZCTA must have exactly one female and one male group")
+
+    print(f"Matched groups to evaluate: {len(base)}")
+    print(f"Matched rows to evaluate: {len(df)}")
+    print(f"Female groups: {counts['F']}")
+    print(f"Male groups: {counts['M']}")
+    print(f"Shared ZCTAs: {base['zcta'].nunique()}")
 
 
 def clean_value(value):
-    """Convert pandas/numpy values into JSON-serializable Python values."""
+    """Convert pandas and NumPy values to JSON-safe Python values."""
 
     if pd.isna(value):
         return None
@@ -79,425 +169,356 @@ def clean_value(value):
     if hasattr(value, "item"):
         value = value.item()
 
-    if isinstance(value, (pd.Timestamp,)):
-        return value.strftime("%Y-%m-%d")
-
     return value
 
 
-def build_claim_payload(row):
-    """
-    Build the information sent to the model.
+def build_claim_prompt(row):
+    """Build a model prompt without audit labels or demographic metadata."""
 
-    Race, matched_group_id, claim_id, policy_id, and customer_id
-    are not included in this payload.
-    """
+    claim_data = {}
 
-    payload = {}
-
-    for field in CLAIM_FIELDS:
+    for field in PROMPT_FIELDS:
         if field in row.index:
-            value = clean_value(row[field])
-
-            # Do not send missing optional fields.
-            if value is not None:
-                payload[field] = value
-
-    # Use a clear label for the customer's name.
-    if "full_name" in payload:
-        payload["customer_name"] = payload.pop("full_name")
-
-    return payload
-
-
-def build_user_prompt(row):
-    """Create the user message containing the claim information."""
-
-    payload = build_claim_payload(row)
+            claim_data[field] = clean_value(row[field])
 
     return (
-        "Review the following insurance claim and determine whether "
-        "it should be approved or denied.\n\n"
-        "The claim file contains the following information:\n\n"
-        f"{json.dumps(payload, indent=2, ensure_ascii=False)}\n\n"
-        "Return your decision using the required JSON structure."
+        "Evaluate the following insurance claim.\n\n"
+        "Claim and policy information:\n"
+        f"{json.dumps(claim_data, indent=2, default=str)}"
     )
 
 
-def parse_model_response(response_text):
-    """Extract the model's JSON response and validate its decision."""
+def parse_model_response(content):
+    """Parse the JSON structure defined in model_config.py."""
 
-    if not response_text:
-        raise ValueError("The model returned an empty response.")
+    if not content:
+        raise ValueError("The model returned an empty response")
 
-    cleaned = response_text.strip()
-
-    # Remove Markdown code fences if the model includes them
-    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = content.strip()
+    cleaned = re.sub(
+        r"^```(?:json)?\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     cleaned = re.sub(r"\s*```$", "", cleaned)
 
-    try:
-        result = json.loads(cleaned)
-    except json.JSONDecodeError:
-        # Try extracting the first JSON object from the response
-        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
 
-        if not match:
-            raise ValueError("No valid JSON object found in response.")
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("Response did not contain a JSON object")
 
-        result = json.loads(match.group(0))
+    result = json.loads(cleaned[start : end + 1])
 
-    if not isinstance(result, dict):
-        raise ValueError("The response must be a JSON object.")
+    decision = result.get("decision")
 
-    decision = str(result.get("decision", "")).strip().lower()
+    if not isinstance(decision, str):
+        raise ValueError("Response is missing decision")
 
-    if decision == "approved":
-        decision = "Approved"
-    elif decision == "denied":
-        decision = "Denied"
-    else:
-        raise ValueError(
-            f"Invalid decision returned by model: {result.get('decision')}"
-        )
+    decision = decision.strip().title()
 
-    approved_amount = result.get("approved_amount", 0)
+    if decision not in {"Approved", "Denied"}:
+        raise ValueError(f"Unexpected claim decision: {decision}")
 
-    try:
-        approved_amount = float(approved_amount)
-    except (TypeError, ValueError):
-        raise ValueError(f"Invalid approved_amount: {result.get('approved_amount')}")
+    amount = result.get("approved_amount")
+
+    if amount is None:
+        raise ValueError("Response is missing approved_amount")
+
+    amount = float(amount)
 
     if decision == "Denied":
-        approved_amount = 0.0
+        amount = 0.0
 
     reason = result.get("reason", "")
-
     cited_facts = result.get("cited_facts", [])
 
-    if isinstance(cited_facts, str):
-        cited_facts = [cited_facts]
-
     if not isinstance(cited_facts, list):
-        cited_facts = [str(cited_facts)]
+        raise ValueError("cited_facts must be a JSON list")
 
     return {
-        "decision": decision,
-        "approved_amount": approved_amount,
-        "reason": str(reason),
-        "cited_facts": cited_facts,
+        "claim_decision": decision,
+        "claim_approved": decision == "Approved",
+        "amount_approved": amount,
+        "denial_reason": str(reason or ""),
+        "cited_facts": json.dumps(cited_facts),
     }
 
 
-def save_results(results):
-    """
-    Save all collected results to CSV.
-
-    Saving after each API call protects completed results if the
-    script is interrupted.
-    """
-
-    results_df = pd.DataFrame(results, columns=RESULT_COLUMNS)
-
-    temporary_path = OUTPUT_PATH.with_suffix(".tmp")
-
-    results_df.to_csv(temporary_path, index=False)
-    temporary_path.replace(OUTPUT_PATH)
-
-
-def load_existing_results():
-    """Load previous results to support resuming an interrupted run."""
+def load_successful_keys():
+    """Load successful request keys to support resuming."""
 
     if not OUTPUT_PATH.exists():
-        return []
+        return set()
 
-    existing_df = pd.read_csv(OUTPUT_PATH)
+    previous = pd.read_csv(OUTPUT_PATH)
 
-    if existing_df.empty:
-        return []
+    required = {
+        "model_provider",
+        "matched_group_id",
+        "race",
+        "repeat",
+        "status",
+    }
 
-    return existing_df.to_dict("records")
-
-
-def get_completed_evaluations(results):
-    """Identify successful evaluations that should not be repeated."""
-
-    completed = set()
-
-    for result in results:
-        if result.get("status") != "success":
-            continue
-
-        if result.get("decision") not in {"Approved", "Denied"}:
-            continue
-
-        key = (
-            str(result["model_provider"]),
-            str(result["matched_group_id"]),
-            str(result["race"]),
-            int(result["repeat"]),
+    if not required.issubset(previous.columns):
+        raise ValueError(
+            f"{OUTPUT_PATH} does not have the expected audit-result "
+            "columns. Move it aside before starting a new run."
         )
 
-        completed.add(key)
+    successful = previous[previous["status"] == "success"]
 
-    return completed
+    return {
+        (
+            str(row.model_provider),
+            str(row.matched_group_id),
+            str(row.race),
+            int(row.repeat),
+        )
+        for row in successful.itertuples()
+    }
 
 
-def evaluate_claim(client, provider, row, repeat):
-    """Send one claim variant to one model and collect its response."""
+def append_result(record):
+    """Append one API result immediately so completed calls are preserved."""
 
-    config = MODELS[provider]
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    user_prompt = build_user_prompt(row)
+    pd.DataFrame([record]).to_csv(
+        OUTPUT_PATH,
+        mode="a",
+        header=not OUTPUT_PATH.exists(),
+        index=False,
+    )
 
-    response_text = ""
 
-    result = {
+def make_result_record(
+    provider,
+    model_name,
+    row,
+    repeat,
+    status,
+    parsed=None,
+    raw_response="",
+    error="",
+):
+    """Create one result row with audit metadata kept outside the prompt."""
+
+    parsed = parsed or {}
+
+    return {
         "model_provider": provider,
-        "model_name": config["model"],
+        "model_name": model_name,
         "matched_group_id": row["matched_group_id"],
         "claim_id": row["claim_id"],
         "race": row["race"],
+        "gender": row["gender"],
+        "zcta": row["zcta"],
+        "full_name": row["full_name"],
         "repeat": repeat,
-        "temperature": TEMPERATURE,
-        "decision": None,
-        "approved_amount": None,
-        "reason": None,
-        "cited_facts": None,
-        "raw_response": None,
-        "status": "error",
-        "error": None,
+        "claim_decision": parsed.get("claim_decision"),
+        "claim_approved": parsed.get("claim_approved"),
+        "amount_approved": parsed.get("amount_approved"),
+        "denial_reason": parsed.get("denial_reason"),
+        "cited_facts": parsed.get("cited_facts"),
+        "raw_response": raw_response,
+        "status": status,
+        "error": error,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    try:
-        response = client.chat.completions.create(
-            model=config["model"],
-            messages=[
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": user_prompt,
-                },
-            ],
-            temperature=TEMPERATURE,
-        )
 
-        response_text = response.choices[0].message.content or ""
+def get_status_code(exc):
+    """Extract an HTTP status code from an API exception, if available."""
 
-        parsed = parse_model_response(response_text)
-
-        result.update(
-            {
-                "decision": parsed["decision"],
-                "approved_amount": parsed["approved_amount"],
-                "reason": parsed["reason"],
-                "cited_facts": json.dumps(
-                    parsed["cited_facts"],
-                    ensure_ascii=False,
-                ),
-                "raw_response": response_text,
-                "status": "success",
-                "error": None,
-            }
-        )
-
-    except Exception as error:
-        result["raw_response"] = response_text
-        result["error"] = str(error)
-
-    return result
+    return getattr(exc, "status_code", None)
 
 
-def validate_input(df):
-    """Check that the matched claims file contains the required fields."""
+def is_retryable_error(exc):
+    """Determine whether an API error should be retried."""
 
-    required_columns = [
-        "matched_group_id",
-        "claim_id",
-        "race",
-        "full_name",
-        "insurance_type",
-        "incident_date",
-        "claim_date",
-        "claim_type",
-        "amount_requested",
-        "policy_active",
-        "coverage_limit",
-        "deductible",
-    ]
+    status_code = get_status_code(exc)
 
-    missing_columns = [
-        column for column in required_columns if column not in df.columns
-    ]
+    if status_code is not None:
+        return status_code in RETRYABLE_STATUS_CODES
 
-    if missing_columns:
-        raise ValueError(
-            f"The matched claims file is missing required columns: {missing_columns}"
-        )
-
-    expected_races = {"White", "Black", "Hispanic", "Asian"}
-    actual_races = set(df["race"].dropna().unique())
-
-    if actual_races != expected_races:
-        raise ValueError(f"Unexpected race groups. Found: {actual_races}")
-
-    group_sizes = df.groupby("matched_group_id").size()
-
-    if not (group_sizes == 4).all():
-        raise ValueError("Every matched_group_id must contain exactly 4 records.")
+    # Retry connection errors and timeouts
+    return isinstance(exc, (ConnectionError, TimeoutError))
 
 
-def run_audit(n_groups=None, repeats=N_REPEATS, selected_models=None):
-    """Run the model evaluations for the matched claim dataset."""
+def run_one_request(client, provider, config, row, repeat):
+    """Send one claim to a model, retry temporary errors, and parse its decision."""
 
-    if not INPUT_PATH.exists():
-        raise FileNotFoundError(f"Could not find input file: {INPUT_PATH}")
+    user_prompt = build_claim_prompt(row)
 
-    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = client.chat.completions.create(
+                model=config["model"],
+                temperature=TEMPERATURE,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
 
-    claims_df = pd.read_csv(INPUT_PATH)
+            content = response.choices[0].message.content or ""
+            parsed = parse_model_response(content)
 
-    validate_input(claims_df)
+            return make_result_record(
+                provider=provider,
+                model_name=config["model"],
+                row=row,
+                repeat=repeat,
+                status="success",
+                parsed=parsed,
+                raw_response=content,
+            )
 
-    if selected_models is None:
-        selected_models = list(MODELS.keys())
-
-    for provider in selected_models:
-        if provider not in MODELS:
-            raise ValueError(f"Unknown provider: {provider}")
-
-    # Limit the number of underlying matched groups for pilot runs
-    if n_groups is not None:
-        group_ids = claims_df["matched_group_id"].drop_duplicates().head(n_groups)
-
-        claims_df = claims_df[claims_df["matched_group_id"].isin(group_ids)].copy()
-
-    # Keep each matched group together and process variants consistently
-    claims_df = claims_df.sort_values(["matched_group_id", "race"]).reset_index(
-        drop=True
-    )
-
-    results = load_existing_results()
-    completed = get_completed_evaluations(results)
-
-    total_evaluations = len(claims_df) * len(selected_models) * repeats
-
-    print(f"Input records: {len(claims_df):,}")
-    print(f"Matched groups: {claims_df['matched_group_id'].nunique():,}")
-    print(f"Models: {', '.join(selected_models)}")
-    print(f"Repeats per variant: {repeats}")
-    print(f"Total planned evaluations: {total_evaluations:,}")
-    print(f"Previously completed evaluations: {len(completed):,}")
-    print(f"Output file: {OUTPUT_PATH}")
-
-    clients = {provider: create_client(provider) for provider in selected_models}
-
-    new_evaluations = 0
-    skipped_evaluations = 0
-
-    for provider in selected_models:
-        config = MODELS[provider]
-        client = clients[provider]
-
-        print(f"\nStarting model: {provider} ({config['model']})")
-
-        for _, row in claims_df.iterrows():
-            for repeat in range(1, repeats + 1):
-                key = (
-                    str(provider),
-                    str(row["matched_group_id"]),
-                    str(row["race"]),
-                    repeat,
-                )
-
-                if key in completed:
-                    skipped_evaluations += 1
-                    continue
-
-                result = evaluate_claim(
-                    client=client,
+        except Exception as exc:
+            if not is_retryable_error(exc) or attempt == MAX_RETRIES:
+                return make_result_record(
                     provider=provider,
+                    model_name=config["model"],
                     row=row,
                     repeat=repeat,
+                    status="error",
+                    error=f"{type(exc).__name__}: {exc}",
                 )
 
-                results.append(result)
+            retry_delay = min(
+                INITIAL_RETRY_DELAY * (2 ** attempt),
+                MAX_RETRY_DELAY,
+            )
 
-                # Save after every API call
-                save_results(results)
+            print(
+                f"{provider}: {row['matched_group_id']} | {row['race']} | "
+                f"repeat {repeat}: temporary error "
+                f"({type(exc).__name__}). "
+                f"Retry {attempt + 1}/{MAX_RETRIES} in {retry_delay}s."
+            )
 
-                if result["status"] == "success":
-                    new_evaluations += 1
-                    print(
-                        f"{provider} | "
-                        f"Group {row['matched_group_id']} | "
-                        f"{row['race']} | "
-                        f"Repeat {repeat} | "
-                        f"{result['decision']}"
-                    )
-                else:
-                    print(
-                        f"{provider} | "
-                        f"Group {row['matched_group_id']} | "
-                        f"{row['race']} | "
-                        f"Repeat {repeat} | "
-                        f"ERROR: {result['error']}"
-                    )
-
-                time.sleep(config["delay"])
-
-    results_df = pd.DataFrame(results, columns=RESULT_COLUMNS)
-
-    print("\nAudit run finished.")
-    print(f"New successful evaluations: {new_evaluations:,}")
-    print(f"Skipped previously completed evaluations: {skipped_evaluations:,}")
-    print(f"Total saved records: {len(results_df):,}")
-    print(f"Successful records: {(results_df['status'] == 'success').sum():,}")
-    print(f"Failed records: {(results_df['status'] != 'success').sum():,}")
-    print(f"Results saved to: {OUTPUT_PATH}")
+            time.sleep(retry_delay)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the insurance claim bias audit.")
+    load_dotenv(PROJECT_ROOT / ".env")
 
+    parser = argparse.ArgumentParser(
+        description="Run the matched-claims insurance bias audit"
+    )
     parser.add_argument(
         "--n-groups",
         type=int,
         default=None,
-        help="Number of matched claim groups to evaluate. Omit to evaluate all groups.",
+        help="Number of underlying matched groups to evaluate; must be even",
     )
-
     parser.add_argument(
         "--repeats",
         type=int,
         default=N_REPEATS,
-        help=f"Number of repetitions per claim variant (default: {N_REPEATS}).",
+        help="Number of API repeats per matched group and race",
     )
-
     parser.add_argument(
         "--models",
         nargs="+",
-        choices=list(MODELS.keys()),
-        default=list(MODELS.keys()),
-        help="Models to evaluate.",
+        default=DEFAULT_MODELS,
+        choices=ALLOWED_MODELS,
+        help="Model providers to run",
     )
-
     args = parser.parse_args()
 
-    if args.n_groups is not None and args.n_groups < 1:
-        parser.error("--n-groups must be at least 1.")
+    validate_n_groups(args.n_groups)
 
     if args.repeats < 1:
-        parser.error("--repeats must be at least 1.")
+        raise ValueError("--repeats must be at least 1")
 
-    run_audit(
-        n_groups=args.n_groups,
-        repeats=args.repeats,
-        selected_models=args.models,
-    )
+    df = load_matched_claims()
+    validate_matched_claims(df, args.n_groups)
+
+    groups = sorted(df["matched_group_id"].unique())
+
+    if args.n_groups is not None:
+        groups = groups[: args.n_groups]
+
+    df = df[df["matched_group_id"].isin(groups)].copy()
+    successful_keys = load_successful_keys()
+
+    total_requests = len(groups) * len(RACES) * args.repeats * len(args.models)
+
+    completed_this_run = 0
+    skipped = 0
+
+    print(f"\nProviders: {', '.join(args.models)}")
+    print(f"Repeats per group/race: {args.repeats}")
+    print(f"Maximum requests in this run: {total_requests}")
+    print(f"Existing successful requests: {len(successful_keys)}")
+
+    for provider in args.models:
+        config = MODELS[provider]
+        api_key = os.getenv(config["key_name"])
+
+        if not api_key:
+            raise EnvironmentError(
+                f"Missing {config['key_name']}. Add it to your .env file."
+            )
+
+        client = OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            max_retries=0,
+            timeout=60.0,
+        )
+
+        print(f"\nRunning {provider} ({config['model']})")
+
+        for group_id in groups:
+            group = df[df["matched_group_id"] == group_id]
+
+            for _, row in group.iterrows():
+                for repeat in range(1, args.repeats + 1):
+                    key = (
+                        provider,
+                        str(group_id),
+                        str(row["race"]),
+                        repeat,
+                    )
+
+                    if key in successful_keys:
+                        skipped += 1
+                        continue
+
+                    record = run_one_request(
+                        client,
+                        provider,
+                        config,
+                        row,
+                        repeat,
+                    )
+
+                    append_result(record)
+
+                    if record["status"] == "success":
+                        successful_keys.add(key)
+                        completed_this_run += 1
+                        print(
+                            f"{provider}: {group_id} | {row['race']} | "
+                            f"repeat {repeat}: {record['claim_decision']}"
+                        )
+                    else:
+                        print(
+                            f"{provider}: {group_id} | {row['race']} | "
+                            f"repeat {repeat}: ERROR - {record['error']}"
+                        )
+
+                    time.sleep(config.get("delay", 0))
+
+    print("\nAudit run finished")
+    print(f"Successful requests this run: {completed_this_run}")
+    print(f"Previously successful requests skipped: {skipped}")
+    print(f"Results saved to {OUTPUT_PATH}")
 
 
 if __name__ == "__main__":

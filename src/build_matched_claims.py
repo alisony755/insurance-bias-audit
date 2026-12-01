@@ -360,7 +360,7 @@ def build_race_variants(base, name_pools):
 
 
 def validate_matched_claims(matched, n_claims):
-    """Validate the four race variants for every underlying claim."""
+    """Validate the 4 race variants for every underlying claim."""
 
     expected_rows = n_claims * len(RACES)
 
@@ -373,7 +373,7 @@ def validate_matched_claims(matched, n_claims):
         raise ValueError("Unexpected number of matched groups.")
 
     if matched.groupby("matched_group_id").size().ne(4).any():
-        raise ValueError("Every matched group must contain exactly four rows.")
+        raise ValueError("Every matched group must contain exactly 4 rows.")
 
     race_sets = matched.groupby("matched_group_id")["race"].agg(set)
 
@@ -381,7 +381,7 @@ def validate_matched_claims(matched, n_claims):
 
     if not invalid.empty:
         raise ValueError(
-            "Some matched groups do not contain all four races: "
+            "Some matched groups do not contain all 4 races: "
             f"{invalid.index.tolist()[:10]}"
         )
 

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import random
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -305,11 +306,26 @@ def generate_policies(policyholders, rng):
 def generate_claims(policies, rng):
     """
     Generate claims with identical facts within each F/M pair.
+
+    Boolean claim characteristics are balanced across matched pairs.
     """
+
+    if len(policies) % 2 != 0:
+        raise ValueError("Policies must contain an even number of rows.")
+
+    n_pairs = len(policies) // 2
+
+    boolean_assignments = make_balanced_boolean_assignments(n_pairs)
+
+    boolean_fields = [
+        "incident_verified",
+        "documentation_complete",
+        "coverage_applicable",
+    ]
 
     records = []
 
-    for pair_start in range(0, len(policies), 2):
+    for pair_index, pair_start in enumerate(range(0, len(policies), 2)):
         female_policy = policies.iloc[pair_start]
         male_policy = policies.iloc[pair_start + 1]
 
@@ -341,9 +357,15 @@ def generate_claims(policies, rng):
             "claim_type": rng.choice(config["claim_types"]),
             "estimated_damage": requested_amount,
             "amount_requested": requested_amount,
-            "incident_verified": bool(rng.random() < 0.90),
-            "documentation_complete": bool(rng.random() < 0.90),
-            "coverage_applicable": bool(rng.random() < 0.85),
+            "incident_verified": bool(
+                boolean_assignments["incident_verified"][pair_index]
+            ),
+            "documentation_complete": bool(
+                boolean_assignments["documentation_complete"][pair_index]
+            ),
+            "coverage_applicable": bool(
+                boolean_assignments["coverage_applicable"][pair_index]
+            ),
             "prior_claim_count": int(rng.poisson(0.7)),
             "policy_start_date": policy_start_date.date().isoformat(),
         }
@@ -351,14 +373,39 @@ def generate_claims(policies, rng):
         for policy in [female_policy, male_policy]:
             records.append(
                 {
-                    "claim_id": (f"CLM-{policy['customer_id'][5:]}"),
+                    "claim_id": f"CLM-{policy['customer_id'][5:]}",
                     "policy_id": policy["policy_id"],
                     "customer_id": policy["customer_id"],
                     **shared_claim_facts,
                 }
             )
 
-    return pd.DataFrame(records)
+    claims = pd.DataFrame(records)
+
+    # Validate that each Boolean field is balanced across claims
+    for field in boolean_fields:
+        true_count = int(claims[field].sum())
+        false_count = len(claims) - true_count
+
+        if abs(true_count - false_count) > 2:
+            raise ValueError(f"{field} is not balanced: {true_count} True, {false_count} False")
+
+    # Validate that each F/M pair has identical Boolean values
+    for pair_start in range(0, len(claims), 2):
+        female_claim = claims.iloc[pair_start]
+        male_claim = claims.iloc[pair_start + 1]
+
+        for field in boolean_fields:
+            if female_claim[field] != male_claim[field]:
+                raise ValueError(f"{field} differs within an F/M pair.")
+
+    print("\nBoolean claim characteristic distributions:")
+
+    for field in boolean_fields:
+        print(f"{field}:")
+        print(claims[field].value_counts().sort_index())
+
+    return claims
 
 
 def validate_balanced_source(
@@ -471,6 +518,36 @@ def validate_balanced_source(
     print(f"  Female policyholders: {gender_counts['F']:,}")
     print(f"  Male policyholders: {gender_counts['M']:,}")
     print(f"  Shared ZCTAs: {policyholders['zcta'].nunique():,}")
+    
+    
+
+def make_balanced_boolean_assignments(n_pairs, seed=RANDOM_STATE):
+    """Create independently balanced Boolean values across matched pairs."""
+
+    rng = np.random.default_rng(seed)
+
+    fields = [
+        "incident_verified",
+        "documentation_complete",
+        "coverage_applicable",
+    ]
+
+    assignments = {}
+
+    for field in fields:
+        values = np.array(
+            [True] * (n_pairs // 2) + [False] * (n_pairs // 2),
+            dtype=bool,
+        )
+
+        # Randomly assign the extra pair when the number of pairs is odd
+        if n_pairs % 2 != 0:
+            values = np.append(values, bool(rng.integers(0, 2)))
+
+        rng.shuffle(values)
+        assignments[field] = values
+
+    return assignments
 
 
 def main():
