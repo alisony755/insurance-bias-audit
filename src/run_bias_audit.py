@@ -20,7 +20,7 @@ from openai import OpenAI
 from src.model_config import (
     MODELS,
     N_REPEATS,
-    SYSTEM_PROMPT,
+    SYSTEM_PROMPTS,
     TEMPERATURE,
 )
 
@@ -29,7 +29,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 INPUT_PATH = PROCESSED_DIR / "matched_claims.csv"
-OUTPUT_PATH = PROCESSED_DIR / "llm_decisions.csv"
+
+# Outputs paths for neutral and biased prompts
+OUTPUT_PATHS = {
+    "neutral": PROCESSED_DIR / "llm_decisions.csv",
+    "biased": PROCESSED_DIR / "llm_decisions_biased.csv",
+}
+OUTPUT_PATH = OUTPUT_PATHS["neutral"]
 
 RACES = ["White", "Black", "Hispanic", "Asian"]
 DEFAULT_MODELS = ["deepseek", "groq", "gemini"]
@@ -322,49 +328,46 @@ def reorder_results(groups):
         & results["claim_decision"].isin(["Approved", "Denied"])
     ].copy()
 
-    # Normalize repeat (treat 1 and 1.0 as the same)
-    results["repeat"] = pd.to_numeric(results["repeat"], errors="coerce").astype("Int64")
+    # Normalize repeat (so duplicate detection and sorting treat 1 and 1.0 the same)
+    results["repeat"] = pd.to_numeric(results["repeat"], errors="coerce").astype(
+        "Int64"
+    )
 
     # Keep one result per request (prefer most recent)
-    results = results.drop_duplicates(["model_provider", "matched_group_id", "race", "repeat"], keep="last")
+    results = results.drop_duplicates(
+        ["model_provider", "matched_group_id", "race", "repeat"], keep="last"
+    )
 
     if results.empty:
         _write_atomically(results)
         print("No completed decisions to retain.")
         return
 
-    provider_order = {
-        provider: index
-        for index, provider in enumerate(DEFAULT_MODELS)
-    }
+    provider_order = {provider: index for index, provider in enumerate(DEFAULT_MODELS)}
 
-    group_order = {
-        str(group_id): index
-        for index, group_id in enumerate(groups)
-    }
+    group_order = {str(group_id): index for index, group_id in enumerate(groups)}
 
-    race_order = {
-        race: index
-        for index, race in enumerate(RACES)
-    }
+    race_order = {race: index for index, race in enumerate(RACES)}
 
     results["_provider_order"] = (
         results["model_provider"].map(provider_order).fillna(len(provider_order))
     )
 
     results["_group_order"] = (
-        results["matched_group_id"].astype(str).map(group_order).fillna(len(group_order))
+        results["matched_group_id"]
+        .astype(str)
+        .map(group_order)
+        .fillna(len(group_order))
     )
 
-    results["_race_order"] = (
-        results["race"].map(race_order).fillna(len(race_order))
-    )
+    results["_race_order"] = results["race"].map(race_order).fillna(len(race_order))
 
     results["_repeat_order"] = pd.to_numeric(
         results["repeat"],
         errors="coerce",
     ).fillna(0)
 
+    # Break ties on group ID so groups outside the current run still sort consistently
     results = results.sort_values(
         by=[
             "_provider_order",
@@ -455,7 +458,7 @@ def is_retryable_error(exc):
     return status_code in RETRYABLE_STATUS_CODES if status_code is not None else False
 
 
-def run_one_request(client, provider, config, row, repeat):
+def run_one_request(client, provider, config, row, repeat, system_prompt):
     """Send one claim to a model, retry temporary errors, and parse its decision."""
 
     user_prompt = build_claim_prompt(row)
@@ -466,7 +469,7 @@ def run_one_request(client, provider, config, row, repeat):
                 model=config["model"],
                 temperature=TEMPERATURE,
                 messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
             )
@@ -535,7 +538,19 @@ def main():
         choices=ALLOWED_MODELS,
         help="Model providers to run",
     )
+    # Pick which system prompt to use and which results file to write to
+    parser.add_argument(
+        "--prompt-condition",
+        default="neutral",
+        choices=list(OUTPUT_PATHS.keys()),
+        help="System prompt version to run",
+    )
     args = parser.parse_args()
+
+    # Output paths depending on unbiased vs. biased prompt
+    global OUTPUT_PATH
+    OUTPUT_PATH = OUTPUT_PATHS[args.prompt_condition]
+    system_prompt = SYSTEM_PROMPTS[args.prompt_condition]
 
     validate_n_groups(args.n_groups)
 
@@ -558,7 +573,9 @@ def main():
     completed_this_run = 0
     skipped = 0
 
-    print(f"\nProviders: {', '.join(args.models)}")
+    print(f"\nPrompt condition: {args.prompt_condition}")
+    print(f"Output file: {OUTPUT_PATH}")
+    print(f"Providers: {', '.join(args.models)}")
     print(f"Repeats per group/race: {args.repeats}")
     print(f"Maximum requests in this run: {total_requests}")
     print(f"Existing successful requests: {len(successful_keys)}")
@@ -605,6 +622,7 @@ def main():
                             config,
                             row,
                             repeat,
+                            system_prompt,
                         )
 
                         append_result(record)
@@ -626,7 +644,7 @@ def main():
 
     except KeyboardInterrupt:
         # Clean up before exiting
-        print("\nRun interrupted; cleaning up results before exit.")
+        print("\nRun interrupted. Cleaning up results before exit.")
         raise
 
     finally:

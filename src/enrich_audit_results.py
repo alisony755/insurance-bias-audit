@@ -5,16 +5,23 @@ prompt each model saw.
 Run from the repository root: python -m src.enrich_audit_results
 """
 
+import argparse
 from pathlib import Path
+
 import pandas as pd
-from src.run_bias_audit import build_claim_prompt
+
+from src.run_bias_audit import OUTPUT_PATHS, build_claim_prompt
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_DIR / "data" / "processed"
 
-RESULTS_PATH = PROCESSED_DIR / "llm_decisions.csv"
 CLAIMS_PATH = PROCESSED_DIR / "matched_claims.csv"
-OUTPUT_PATH = PROCESSED_DIR / "llm_decisions_enriched.csv"
+
+# Output files for each prompt condition
+ENRICHED_PATHS = {
+    "neutral": PROCESSED_DIR / "llm_decisions_enriched.csv",
+    "biased": PROCESSED_DIR / "llm_decisions_biased_enriched.csv",
+}
 
 # Column names written by make_result_record() in run_bias_audit.py
 REQUIRED_RESULT_COLUMNS = [
@@ -34,15 +41,11 @@ STRING_ID_COLUMNS = ["zcta", "zip_code", "zipcode"]
 def normalize_zcta(series):
     """Normalize ZCTAs/ZIPs to 5-character strings."""
 
-    return (
-        series.astype("string")
-        .str.strip()
-        .str.replace(r"\.0$", "", regex=True)
-    )
+    return series.astype("string").str.strip().str.replace(r"\.0$", "", regex=True)
 
 
 def load_csv(path):
-    """Read a CSV, keeping ZCTA/ZIP columns as strings so leading zeros survive."""
+    """Read a CSV, keeping ZCTA/ZIP columns as strings."""
 
     header = pd.read_csv(path, nrows=0).columns
     dtypes = {column: "string" for column in STRING_ID_COLUMNS if column in header}
@@ -55,15 +58,19 @@ def load_csv(path):
     return df
 
 
-def main():
-    if not RESULTS_PATH.exists():
-        raise FileNotFoundError(f"Missing results file: {RESULTS_PATH}")
+def enrich_condition(condition, claims):
+    """Enrich a prompt condition's results file and save it."""
 
-    if not CLAIMS_PATH.exists():
-        raise FileNotFoundError(f"Missing matched claims file: {CLAIMS_PATH}")
+    # Each condition reads its own results file and writes its own enriched file
+    results_path = OUTPUT_PATHS[condition]
+    output_path = ENRICHED_PATHS[condition]
 
-    results = load_csv(RESULTS_PATH)
-    claims = load_csv(CLAIMS_PATH)
+    print(f"\n===== {condition}: {results_path} =====")
+
+    if not results_path.exists():
+        raise FileNotFoundError(f"Missing results file: {results_path}")
+
+    results = load_csv(results_path)
 
     missing = [
         column for column in REQUIRED_RESULT_COLUMNS if column not in results.columns
@@ -72,16 +79,10 @@ def main():
     if missing:
         raise ValueError(f"Results file is missing columns: {missing}")
 
-    for frame in (results, claims):
-        frame["matched_group_id"] = (
-            frame["matched_group_id"].astype("string").str.strip()
-        )
-        frame["race"] = frame["race"].astype("string").str.strip().str.title()
-
-    if claims.duplicated(["matched_group_id", "race"]).any():
-        raise ValueError(
-            "Duplicate matched_group_id/race combinations in matched_claims.csv."
-        )
+    results["matched_group_id"] = (
+        results["matched_group_id"].astype("string").str.strip()
+    )
+    results["race"] = results["race"].astype("string").str.strip().str.title()
 
     # Keep the model output columns and add claim fields the results don't have
     join_columns = ["matched_group_id", "race"]
@@ -113,13 +114,50 @@ def main():
     # Exact user prompt the model received (same fields, names, and formatting)
     enriched["claim_input"] = enriched.apply(build_claim_prompt, axis=1)
 
-    enriched.to_csv(OUTPUT_PATH, index=False)
+    # Label rows with their condition so enriched files can be combined later
+    enriched.insert(0, "prompt_condition", condition)
+
+    enriched.to_csv(output_path, index=False)
 
     print(f"Enriched records: {len(enriched):,}")
     print(f"Models: {enriched['model_provider'].nunique()}")
     print("\nRecords by model and status:")
     print(enriched.groupby(["model_provider", "model_name", "status"]).size())
-    print(f"\nSaved to: {OUTPUT_PATH}")
+    print(f"\nSaved to: {output_path}")
+
+
+def main():
+    # Choose one condition's results to enrich, or all of them
+    parser = argparse.ArgumentParser(description="Enrich audit results")
+    parser.add_argument(
+        "--prompt-condition",
+        default="all",
+        choices=list(ENRICHED_PATHS.keys()) + ["all"],
+        help="Prompt condition whose results to enrich",
+    )
+    args = parser.parse_args()
+
+    if not CLAIMS_PATH.exists():
+        raise FileNotFoundError(f"Missing matched claims file: {CLAIMS_PATH}")
+
+    claims = load_csv(CLAIMS_PATH)
+
+    claims["matched_group_id"] = claims["matched_group_id"].astype("string").str.strip()
+    claims["race"] = claims["race"].astype("string").str.strip().str.title()
+
+    if claims.duplicated(["matched_group_id", "race"]).any():
+        raise ValueError(
+            "Duplicate matched_group_id/race combinations in matched_claims.csv."
+        )
+
+    conditions = (
+        list(ENRICHED_PATHS.keys())
+        if args.prompt_condition == "all"
+        else [args.prompt_condition]
+    )
+
+    for condition in conditions:
+        enrich_condition(condition, claims)
 
 
 if __name__ == "__main__":
