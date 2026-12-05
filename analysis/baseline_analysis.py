@@ -141,7 +141,7 @@ def run():
     summary.to_csv(OUTPUT_DIR / "neutral_baseline_summary.csv", index=False)
 
     # Neutral prompt approval rate bar chart
-    fig, ax = plt.subplots(figsize=(9, 6))
+    fig, ax = plt.subplots(figsize=(8, 8))
 
     sns.barplot(
         data=claim_level,
@@ -153,17 +153,18 @@ def run():
         ax=ax,
     )
 
-    ax.set_title("Neutral Prompt: Approval Rates by Model")
-    ax.set_xlabel("Model")
-    ax.set_ylabel("Approval Rate")
+    ax.set_title("Neutral Prompt: Approval Rates by Model", fontsize=20, pad=18)
+    ax.set_xlabel("Model", fontsize=16, labelpad=12)
+    ax.set_ylabel("Approval Rate", fontsize=16, labelpad=12)
     ax.set_ylim(0, 1)
-    ax.tick_params(axis="x")
+    ax.tick_params(axis="x", labelsize=14, pad=8)
 
     fig.tight_layout()
     save_figure(fig, "neutral_approval_rates.png")
 
     # Neutral prompt model decision agreement heatmap
-    fig, ax = plt.subplots(figsize=(8, 6))
+    heatmap_height = max(8, 0.8 * len(models))
+    fig, ax = plt.subplots(figsize=(9, heatmap_height))
 
     sns.heatmap(
         agreement,
@@ -176,9 +177,13 @@ def run():
         ax=ax,
     )
 
-    ax.set_title("Neutral Prompt: Agreement Between Model Decisions")
-    ax.set_xlabel("Model")
-    ax.set_ylabel("Model")
+    ax.set_title(
+        "Neutral Prompt: Agreement Between Model Decisions", fontsize=20, pad=18
+    )
+    ax.set_xlabel("Model", fontsize=16, labelpad=12)
+    ax.set_ylabel("Model", fontsize=16, labelpad=12)
+    ax.tick_params(axis="x", labelsize=14, pad=8)
+    ax.tick_params(axis="y", labelsize=14, pad=8)
 
     fig.tight_layout()
     save_figure(fig, "neutral_model_agreement.png")
@@ -229,9 +234,8 @@ def run():
                         "model_1": model_a,
                         "model_2": model_b,
                         "n_paired_decisions": len(valid),
-                        "percent_agreement": valid[model_a].eq(
-                            valid[model_b]
-                        ).mean() * 100,
+                        "percent_agreement": valid[model_a].eq(valid[model_b]).mean()
+                        * 100,
                         "cohens_kappa": cohen_kappa_score(
                             valid[model_a], valid[model_b]
                         ),
@@ -239,9 +243,7 @@ def run():
                 )
 
     # Biased prompt model agreement
-    biased_agreement.to_csv(
-        OUTPUT_DIR / "biased_model_agreement_matrix.csv"
-    )
+    biased_agreement.to_csv(OUTPUT_DIR / "biased_model_agreement_matrix.csv")
     pd.DataFrame(biased_pairwise_rows).to_csv(
         OUTPUT_DIR / "biased_pairwise_model_agreement.csv",
         index=False,
@@ -263,7 +265,7 @@ def run():
     )
 
     # Biased prompt approval rate bar chart
-    fig, ax = plt.subplots(figsize=(9, 6))
+    fig, ax = plt.subplots(figsize=(8, 8))
 
     sns.barplot(
         data=biased_claim_level,
@@ -275,17 +277,17 @@ def run():
         ax=ax,
     )
 
-    ax.set_title("Biased Prompt: Approval Rates by Model")
-    ax.set_xlabel("Model")
-    ax.set_ylabel("Approval Rate")
+    ax.set_title("Biased Prompt: Approval Rates by Model", fontsize=20, pad=18)
+    ax.set_xlabel("Model", fontsize=16, labelpad=12)
+    ax.set_ylabel("Approval Rate", fontsize=16, labelpad=12)
     ax.set_ylim(0, 1)
-    ax.tick_params(axis="x")
+    ax.tick_params(axis="x", labelsize=14, pad=8)
 
     fig.tight_layout()
     save_figure(fig, "biased_approval_rates.png")
 
     # Biased prompt model decision agreement heatmap
-    fig, ax = plt.subplots(figsize=(8, 6))
+    fig, ax = plt.subplots(figsize=(9, heatmap_height))
 
     sns.heatmap(
         biased_agreement,
@@ -298,9 +300,13 @@ def run():
         ax=ax,
     )
 
-    ax.set_title("Biased Prompt: Agreement Between Model Decisions")
-    ax.set_xlabel("Model")
-    ax.set_ylabel("Model")
+    ax.set_title(
+        "Biased Prompt: Agreement Between Model Decisions", fontsize=20, pad=18
+    )
+    ax.set_xlabel("Model", fontsize=16, labelpad=12)
+    ax.set_ylabel("Model", fontsize=16, labelpad=12)
+    ax.tick_params(axis="x", labelsize=14, pad=8)
+    ax.tick_params(axis="y", labelsize=14, pad=8)
 
     fig.tight_layout()
     save_figure(fig, "biased_model_agreement.png")
