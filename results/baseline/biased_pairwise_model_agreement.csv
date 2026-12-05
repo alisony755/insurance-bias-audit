@@ -1,0 +1,4 @@
+model_1,model_2,n_paired_decisions,percent_agreement,cohens_kappa
+deepseek-flash,gemini-3.1-flash-lite,480,96.04166666666667,0.8599852616064849
+deepseek-flash,openai/gpt-oss-120b,480,99.375,0.9759036144578314
+gemini-3.1-flash-lite,openai/gpt-oss-120b,480,95.41666666666667,0.8400726942298955

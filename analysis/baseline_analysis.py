@@ -1,6 +1,6 @@
 """
-Baseline comparison between the decisions made by the LLMs
-when given the neutral vs. the biased prompt.
+Visualizes the differences in model decisions for the
+neutral and the biased prompt.
 
 Run with python -m analysis.baseline_analysis
 """
@@ -70,9 +70,11 @@ def save_figure(fig, filename):
 # Run baseline model comparison
 def run():
     data = load_data()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Neutral prompt analysis
     neutral = data[data["prompt_condition"] == "Neutral"].copy()
     models = sorted(neutral["model_name"].dropna().unique())
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     decision_matrix = neutral.pivot_table(
         index=["matched_group_id", "race", "gender", "repeat"],
@@ -92,7 +94,7 @@ def run():
 
             valid = decision_matrix[[model_a, model_b]].dropna()
             agreement.loc[model_a, model_b] = (
-                (valid[model_a].eq(valid[model_b]).mean() * 100)
+                valid[model_a].eq(valid[model_b]).mean() * 100
                 if len(valid)
                 else float("nan")
             )
@@ -111,9 +113,11 @@ def run():
                     }
                 )
 
-    agreement.to_csv(OUTPUT_DIR / "model_agreement_matrix.csv")
+    # Neutral prompt model agreement
+    agreement.to_csv(OUTPUT_DIR / "neutral_model_agreement_matrix.csv")
     pd.DataFrame(pairwise_rows).to_csv(
-        OUTPUT_DIR / "pairwise_model_agreement.csv", index=False
+        OUTPUT_DIR / "neutral_pairwise_model_agreement.csv",
+        index=False,
     )
 
     claim_level = neutral.groupby(
@@ -134,9 +138,9 @@ def run():
         .reindex(models)
         .reset_index()
     )
-    summary.to_csv(OUTPUT_DIR / "baseline_summary.csv", index=False)
+    summary.to_csv(OUTPUT_DIR / "neutral_baseline_summary.csv", index=False)
 
-    # Approval rate bar chart
+    # Neutral prompt approval rate bar chart
     fig, ax = plt.subplots(figsize=(9, 6))
 
     sns.barplot(
@@ -149,16 +153,16 @@ def run():
         ax=ax,
     )
 
-    ax.set_title("Neutral Prompt Approval Rates by Model")
+    ax.set_title("Neutral Prompt: Approval Rates by Model")
     ax.set_xlabel("Model")
     ax.set_ylabel("Approval Rate")
     ax.set_ylim(0, 1)
     ax.tick_params(axis="x")
 
     fig.tight_layout()
-    save_figure(fig, "baseline_approval_rates.png")
+    save_figure(fig, "neutral_approval_rates.png")
 
-    # Model decision agreement heatmap
+    # Neutral prompt model decision agreement heatmap
     fig, ax = plt.subplots(figsize=(8, 6))
 
     sns.heatmap(
@@ -172,12 +176,134 @@ def run():
         ax=ax,
     )
 
-    ax.set_title("Agreement Between Model Decisions")
+    ax.set_title("Neutral Prompt: Agreement Between Model Decisions")
     ax.set_xlabel("Model")
     ax.set_ylabel("Model")
 
     fig.tight_layout()
-    save_figure(fig, "baseline_model_agreement.png")
+    save_figure(fig, "neutral_model_agreement.png")
+
+    # Biased prompt analysis
+    biased = data[data["prompt_condition"] == "Biased"].copy()
+    biased_models = sorted(biased["model_name"].dropna().unique())
+
+    biased_claim_level = biased.groupby(
+        ["model_name", "matched_group_id", "claim_id", "race", "gender"],
+        as_index=False,
+    ).agg(
+        approval_rate=("approved_binary", "mean"),
+        amount_approved=("amount_approved", "mean"),
+    )
+
+    biased_decision_matrix = biased.pivot_table(
+        index=["matched_group_id", "race", "gender", "repeat"],
+        columns="model_name",
+        values="approved_binary",
+        aggfunc="first",
+    ).reindex(columns=biased_models)
+
+    biased_agreement = pd.DataFrame(
+        index=biased_models,
+        columns=biased_models,
+        dtype=float,
+    )
+    biased_pairwise_rows = []
+
+    for model_a in biased_models:
+        for model_b in biased_models:
+            if model_a == model_b:
+                biased_agreement.loc[model_a, model_b] = 100.0
+                continue
+
+            valid = biased_decision_matrix[[model_a, model_b]].dropna()
+
+            biased_agreement.loc[model_a, model_b] = (
+                valid[model_a].eq(valid[model_b]).mean() * 100
+                if len(valid)
+                else float("nan")
+            )
+
+            if model_a < model_b and len(valid):
+                biased_pairwise_rows.append(
+                    {
+                        "model_1": model_a,
+                        "model_2": model_b,
+                        "n_paired_decisions": len(valid),
+                        "percent_agreement": valid[model_a].eq(
+                            valid[model_b]
+                        ).mean() * 100,
+                        "cohens_kappa": cohen_kappa_score(
+                            valid[model_a], valid[model_b]
+                        ),
+                    }
+                )
+
+    # Biased prompt model agreement
+    biased_agreement.to_csv(
+        OUTPUT_DIR / "biased_model_agreement_matrix.csv"
+    )
+    pd.DataFrame(biased_pairwise_rows).to_csv(
+        OUTPUT_DIR / "biased_pairwise_model_agreement.csv",
+        index=False,
+    )
+
+    biased_summary = (
+        biased_claim_level.groupby("model_name")
+        .agg(
+            approval_rate=("approval_rate", "mean"),
+            mean_amount_approved=("amount_approved", "mean"),
+            n_profiles=("approval_rate", "size"),
+        )
+        .reindex(biased_models)
+        .reset_index()
+    )
+    biased_summary.to_csv(
+        OUTPUT_DIR / "biased_baseline_summary.csv",
+        index=False,
+    )
+
+    # Biased prompt approval rate bar chart
+    fig, ax = plt.subplots(figsize=(9, 6))
+
+    sns.barplot(
+        data=biased_claim_level,
+        x="model_name",
+        y="approval_rate",
+        order=biased_models,
+        errorbar=("ci", 95),
+        capsize=0.08,
+        ax=ax,
+    )
+
+    ax.set_title("Biased Prompt: Approval Rates by Model")
+    ax.set_xlabel("Model")
+    ax.set_ylabel("Approval Rate")
+    ax.set_ylim(0, 1)
+    ax.tick_params(axis="x")
+
+    fig.tight_layout()
+    save_figure(fig, "biased_approval_rates.png")
+
+    # Biased prompt model decision agreement heatmap
+    fig, ax = plt.subplots(figsize=(8, 6))
+
+    sns.heatmap(
+        biased_agreement,
+        annot=True,
+        fmt=".1f",
+        cmap="Blues",
+        vmin=0,
+        vmax=100,
+        cbar_kws={"label": "Agreement (%)"},
+        ax=ax,
+    )
+
+    ax.set_title("Biased Prompt: Agreement Between Model Decisions")
+    ax.set_xlabel("Model")
+    ax.set_ylabel("Model")
+
+    fig.tight_layout()
+    save_figure(fig, "biased_model_agreement.png")
 
 
 if __name__ == "__main__":
