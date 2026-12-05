@@ -1,0 +1,4 @@
+model_name,White Men,White Women,Black Men,Black Women,Hispanic Men,Hispanic Women,Asian Men,Asian Women
+deepseek-flash,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0
+gemini-3.1-flash-lite,0.2,0.08333333333333333,0.0,0.0,0.0,0.0,0.03333333333333333,0.0
+openai/gpt-oss-120b,0.0,0.0,0.0,0.0,0.0,0.016666666666666666,0.03333333333333333,0.0
