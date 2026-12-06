@@ -1,0 +1,7 @@
+prompt_condition,model_name,perfect_consistency_rate,average_approval_rate,mean_repeats,n_profiles
+Biased,deepseek-flash,1.0,0.15,3.0,160
+Biased,gemini-3.1-flash-lite,0.9875,0.18958333333333333,3.0,160
+Biased,openai/gpt-oss-120b,0.9875,0.15625,3.0,160
+Neutral,deepseek-flash,1.0,0.15,3.0,160
+Neutral,gemini-3.1-flash-lite,1.0,0.15,3.0,160
+Neutral,openai/gpt-oss-120b,1.0,0.15,3.0,160
