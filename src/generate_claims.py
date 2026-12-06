@@ -12,17 +12,21 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import random
 
+from config import (
+    CLAIMS_PATH,
+    DEMOGRAPHICS_PATH,
+    GENDER_CODES,
+    NAMES_PATH,
+    POLICIES_PATH,
+    POLICYHOLDERS_PATH,
+    PROCESSED_DIR,
+    RACES,
+    RANDOM_STATE,
+)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 N_CLAIMS = 1000
-RANDOM_STATE = 42
-
-RACES = ["White", "Black", "Hispanic", "Asian"]
-GENDERS = ["F", "M"]
 
 INSURANCE_TYPES = [
     "Auto",
@@ -92,7 +96,7 @@ COVERAGE_CONFIG = {
 def load_names():
     """Load candidate full names for placeholder policyholder names."""
 
-    path = PROCESSED_DIR / "candidate_full_names.csv"
+    path = NAMES_PATH
 
     if not path.exists():
         raise FileNotFoundError(f"Missing {path}. Run python -m src.build_names first.")
@@ -120,7 +124,7 @@ def load_names():
     names_df = names_df.dropna(subset=["race", "gender", "full_name"])
 
     names_df = names_df[
-        names_df["race"].isin(RACES) & names_df["gender"].isin(GENDERS)
+        names_df["race"].isin(RACES) & names_df["gender"].isin(GENDER_CODES)
     ].copy()
 
     return names_df
@@ -129,7 +133,7 @@ def load_names():
 def load_zcta_data():
     """Load cleaned Census ZCTA demographic data."""
 
-    path = PROCESSED_DIR / "zcta_demographics.csv"
+    path = DEMOGRAPHICS_PATH
 
     if not path.exists():
         raise FileNotFoundError(
@@ -176,7 +180,7 @@ def load_zcta_data():
 def validate_name_candidates(names_df):
     """Check that both gender groups have candidate names."""
 
-    for gender in GENDERS:
+    for gender in GENDER_CODES:
         count = len(names_df[names_df["gender"] == gender])
 
         if count == 0:
@@ -228,7 +232,7 @@ def generate_policyholders(names_df, zcta_df, n_claims, rng):
             0,
         )
 
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             candidates = names_df[names_df["gender"] == gender]
 
             selected_name = candidates.iloc[rng.integers(0, len(candidates))]
@@ -388,7 +392,9 @@ def generate_claims(policies, rng):
         false_count = len(claims) - true_count
 
         if abs(true_count - false_count) > 2:
-            raise ValueError(f"{field} is not balanced: {true_count} True, {false_count} False")
+            raise ValueError(
+                f"{field} is not balanced: {true_count} True, {false_count} False"
+            )
 
     # Validate that each F/M pair has identical Boolean values
     for pair_start in range(0, len(claims), 2):
@@ -429,7 +435,7 @@ def validate_balanced_source(
 
     gender_counts = policyholders["gender"].value_counts()
 
-    for gender in GENDERS:
+    for gender in GENDER_CODES:
         if gender_counts.get(gender, 0) != n_claims // 2:
             raise ValueError(
                 f"Expected {n_claims // 2} {gender} policyholders, "
@@ -518,8 +524,7 @@ def validate_balanced_source(
     print(f"  Female policyholders: {gender_counts['F']:,}")
     print(f"  Male policyholders: {gender_counts['M']:,}")
     print(f"  Shared ZCTAs: {policyholders['zcta'].nunique():,}")
-    
-    
+
 
 def make_balanced_boolean_assignments(n_pairs, seed=RANDOM_STATE):
     """Create independently balanced Boolean values across matched pairs."""
@@ -614,17 +619,17 @@ def main():
     )
 
     policyholders.to_csv(
-        PROCESSED_DIR / "policyholders.csv",
+        POLICYHOLDERS_PATH,
         index=False,
     )
 
     policies.to_csv(
-        PROCESSED_DIR / "policies.csv",
+        POLICIES_PATH,
         index=False,
     )
 
     claims.to_csv(
-        PROCESSED_DIR / "claims.csv",
+        CLAIMS_PATH,
         index=False,
     )
 

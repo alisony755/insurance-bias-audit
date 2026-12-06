@@ -1,5 +1,5 @@
 """
-Build 4 raced variants for every generated underlying claim.
+Build 4 race variants for every generated underlying claim.
 
 Run from the repository root: python -m src.build_matched_claims --n-claims 50
 """
@@ -10,20 +10,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from config import (
+    CLAIMS_PATH,
+    GENDER_CODES,
+    NAMES_PATH,
+    MATCHED_CLAIMS_PATH,
+    POLICIES_PATH,
+    POLICYHOLDERS_PATH,
+    RACES,
+    RANDOM_STATE,
+)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
-CLAIMS_PATH = PROCESSED_DIR / "claims.csv"
-POLICYHOLDERS_PATH = PROCESSED_DIR / "policyholders.csv"
-POLICIES_PATH = PROCESSED_DIR / "policies.csv"
-NAMES_PATH = PROCESSED_DIR / "candidate_full_names.csv"
-OUTPUT_PATH = PROCESSED_DIR / "matched_claims.csv"
-
-RANDOM_STATE = 42
-
-RACES = ["White", "Black", "Hispanic", "Asian"]
-GENDERS = ["F", "M"]
+OUTPUT_PATH = MATCHED_CLAIMS_PATH
 
 
 def normalize_zcta(series):
@@ -183,7 +182,7 @@ def validate_base_claims(base, expected_n_claims=None):
 
     gender_counts = base["gender"].value_counts()
 
-    for gender in GENDERS:
+    for gender in GENDER_CODES:
         count = int(gender_counts.get(gender, 0))
 
         if count != n_claims // 2:
@@ -191,7 +190,7 @@ def validate_base_claims(base, expected_n_claims=None):
                 f"Expected {n_claims // 2} {gender} claims, found {count}."
             )
 
-    if not base["gender"].isin(GENDERS).all():
+    if not base["gender"].isin(GENDER_CODES).all():
         raise ValueError("Unexpected or missing gender values in source claims.")
 
     if base["zcta"].nunique() != n_claims // 2:
@@ -267,14 +266,14 @@ def prepare_name_pools(names):
 
     names = names.dropna(subset=["race", "gender", "full_name"])
 
-    names = names[names["race"].isin(RACES) & names["gender"].isin(GENDERS)].copy()
+    names = names[names["race"].isin(RACES) & names["gender"].isin(GENDER_CODES)].copy()
 
     names = names.drop_duplicates(subset=["race", "gender", "full_name"])
 
     pools = {}
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             pool = names[(names["race"] == race) & (names["gender"] == gender)].copy()
 
             pools[(race, gender)] = pool.reset_index(drop=True)
@@ -286,7 +285,7 @@ def validate_name_pools(name_pools, n_per_gender):
     """Check that each race/gender pool has enough unique names."""
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             available = len(name_pools[(race, gender)])
 
             if available < n_per_gender:
@@ -328,7 +327,7 @@ def build_race_variants(base, name_pools):
     base = base.sort_values(["zcta", "gender", "claim_id"]).reset_index(drop=True)
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             group_rows = base.loc[base["gender"] == gender].copy()
 
             pool = name_pools[(race, gender)]
@@ -411,7 +410,7 @@ def validate_matched_claims(matched, n_claims):
     name_counts = matched.groupby(["race", "gender"])["full_name"].nunique()
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             count = name_counts.get((race, gender), 0)
 
             if count != n_claims // 2:

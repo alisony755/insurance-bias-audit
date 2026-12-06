@@ -1,21 +1,19 @@
 """
-Visualizes the differences in model decisions for the
-neutral and the biased prompt.
+Visualizes the differences in model decisions for the neutral
+and the biased prompt.
 
 Run with python -m analysis.baseline_analysis
 """
 
 from pathlib import Path
-
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.metrics import cohen_kappa_score
 
+from config import BIASED_FILE, NEUTRAL_FILE, PROJECT_DIR
 
-PROJECT_DIR = Path(__file__).resolve().parents[1]
-NEUTRAL_FILE = PROJECT_DIR / "data" / "processed" / "llm_decisions_enriched.csv"
-BIASED_FILE = PROJECT_DIR / "data" / "processed" / "llm_decisions_biased_enriched.csv"
+
 OUTPUT_DIR = PROJECT_DIR / "results" / "baseline"
 
 sns.set_theme(style="whitegrid", context="notebook")

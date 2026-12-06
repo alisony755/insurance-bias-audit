@@ -6,19 +6,14 @@ Run from the repository root:
 """
 
 import argparse
-from pathlib import Path
-
 import pandas as pd
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-
-MATCHED_PATH = PROCESSED_DIR / "matched_claims.csv"
-AUDIT_DIR = PROCESSED_DIR / "claim_factor_audit"
-
-RACES = ["White", "Black", "Hispanic", "Asian"]
-GENDERS = ["F", "M"]
+from config import (
+    CLAIM_FACTOR_AUDIT_DIR,
+    GENDER_CODES,
+    MATCHED_CLAIMS_PATH,
+    RACES,
+)
 
 VARIANT_COLUMNS = {
     "matched_group_id",
@@ -61,13 +56,13 @@ def validate_n_claims(n_claims):
 def load_matched_claims():
     """Load the matched-claims file."""
 
-    if not MATCHED_PATH.exists():
+    if not MATCHED_CLAIMS_PATH.exists():
         raise FileNotFoundError(
-            f"Missing {MATCHED_PATH}. Run python -m src.build_matched_claims."
+            f"Missing {MATCHED_CLAIMS_PATH}. Run python -m src.build_matched_claims."
         )
 
     df = pd.read_csv(
-        MATCHED_PATH,
+        MATCHED_CLAIMS_PATH,
         dtype={"zcta": "string"},
     )
 
@@ -149,7 +144,7 @@ def check_gender_and_zcta_balance(df, n_claims):
 
     gender_counts = base["gender"].value_counts().to_dict()
 
-    for gender in GENDERS:
+    for gender in GENDER_CODES:
         actual = gender_counts.get(gender, 0)
 
         if actual != expected_per_gender:
@@ -159,7 +154,7 @@ def check_gender_and_zcta_balance(df, n_claims):
 
     zcta_gender = base.groupby(["zcta", "gender"]).size().unstack(fill_value=0)
 
-    for gender in GENDERS:
+    for gender in GENDER_CODES:
         if gender not in zcta_gender.columns:
             raise ValueError(f"No {gender} claims found")
 
@@ -197,7 +192,7 @@ def check_unique_names(df, n_claims):
     name_counts = df.groupby(["race", "gender"])["full_name"].nunique()
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             key = (race, gender)
 
             if key not in name_counts.index:
@@ -244,18 +239,18 @@ def save_factor_audits(base):
         print("No configured claim-factor columns found; skipping factor audits")
         return
 
-    AUDIT_DIR.mkdir(parents=True, exist_ok=True)
+    CLAIM_FACTOR_AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 
     overall = base[available_factors].describe(include="all")
-    overall.to_csv(AUDIT_DIR / "factor_summary_overall.csv")
+    overall.to_csv(CLAIM_FACTOR_AUDIT_DIR / "factor_summary_overall.csv")
 
     by_gender = base.groupby("gender")[available_factors].agg(["count", "mean", "std"])
-    by_gender.to_csv(AUDIT_DIR / "factor_summary_by_gender.csv")
+    by_gender.to_csv(CLAIM_FACTOR_AUDIT_DIR / "factor_summary_by_gender.csv")
 
     by_zcta_gender = base.groupby(["zcta", "gender"])[available_factors].mean()
-    by_zcta_gender.to_csv(AUDIT_DIR / "factor_summary_by_zcta_gender.csv")
+    by_zcta_gender.to_csv(CLAIM_FACTOR_AUDIT_DIR / "factor_summary_by_zcta_gender.csv")
 
-    print(f"Factor summaries saved to {AUDIT_DIR}")
+    print(f"Factor summaries saved to {CLAIM_FACTOR_AUDIT_DIR}")
 
 
 def main():

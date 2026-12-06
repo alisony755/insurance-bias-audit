@@ -1,4 +1,4 @@
-""" 
+"""
 Run with python -m analysis.consistency_analysis
 """
 
@@ -111,12 +111,16 @@ def run():
     )
     summary.to_csv(OUTPUT_DIR / "consistency_summary.csv", index=False)
 
+    consistency["perfect_consistency"] = consistency["perfect_consistency"].astype(
+        float
+    )
+
     models = sorted(consistency["model_name"].unique())
     fig, ax = plt.subplots(figsize=(10, 6))
     sns.barplot(
-        data=summary,
+        data=consistency,
         x="model_name",
-        y="perfect_consistency_rate",
+        y="perfect_consistency",
         hue="prompt_condition",
         order=models,
         hue_order=PROMPT_ORDER,

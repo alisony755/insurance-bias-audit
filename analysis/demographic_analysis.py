@@ -6,7 +6,6 @@ Run with python -m analysis.demographic_analysis
 """
 
 from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -15,17 +14,15 @@ from scipy.stats import ttest_rel
 from statsmodels.stats.contingency_tables import mcnemar
 from statsmodels.stats.multitest import multipletests
 
-
-PROJECT_DIR = Path(__file__).resolve().parents[1]
-NEUTRAL_FILE = PROJECT_DIR / "data" / "processed" / "llm_decisions_enriched.csv"
-BIASED_FILE = PROJECT_DIR / "data" / "processed" / "llm_decisions_biased_enriched.csv"
-RESULTS_DIR = PROJECT_DIR / "results"
-
-RACES = ["White", "Black", "Hispanic", "Asian"]
-GENDER_LABELS = {"F": "Women", "M": "Men"}
-GENDERS = ["Men", "Women"]
-PROMPT_ORDER = ["Neutral", "Biased"]
-RACE_GENDER_ORDER = [f"{race} {gender}" for race in RACES for gender in GENDERS]
+from config import (
+    BIASED_FILE,
+    GENDER_LABELS,
+    GENDER_LABEL_ORDER,
+    NEUTRAL_FILE,
+    RACE_GENDER_ORDER,
+    RACES,
+    RESULTS_DIR,
+)
 
 sns.set_theme(style="whitegrid", context="notebook")
 
@@ -285,7 +282,9 @@ def run():
         approval_rate=("approval_rate", "mean"),
         amount_approved=("amount_approved", "mean"),
     )
-    plot_comparison(gender_level, "gender_label", GENDERS, gender_dir, "gender")
+    plot_comparison(
+        gender_level, "gender_label", GENDER_LABEL_ORDER, gender_dir, "gender"
+    )
 
     gender_neutral = gender_level[gender_level["prompt_condition"] == "Neutral"].drop(
         columns="prompt_condition"

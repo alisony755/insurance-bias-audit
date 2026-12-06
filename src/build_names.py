@@ -17,22 +17,21 @@ from pathlib import Path
 
 import pandas as pd
 
+from config import (
+    ASIAN_FIRST_NAME_PATH,
+    ASIAN_SURNAME_PATH,
+    CRABTREE_PATH,
+    FIRST_NAME_RACE_PATH,
+    GENDER_CODES,
+    NAMES_PATH,
+    PROCESSED_DIR,
+    RACES,
+    RANDOM_STATE,
+    SSA_PATH,
+)
 
-# Project configuration
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-RAW_DIR = PROJECT_ROOT / "data" / "raw"
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
-FIRST_NAME_RACE_PATH = RAW_DIR / "first_nameRaceProbs.csv"
-ASIAN_FIRST_NAME_PATH = RAW_DIR / "p_firstname_given_race.csv"
-ASIAN_SURNAME_PATH = RAW_DIR / "p_surname_given_race.csv"
-CRABTREE_PATH = RAW_DIR / "crabtree_names.csv"
-SSA_PATH = RAW_DIR / "ssa_names.csv"
-
-OUTPUT_PATH = PROCESSED_DIR / "candidate_full_names.csv"
-
-RACES = ["White", "Black", "Hispanic", "Asian"]
-GENDERS = ["F", "M"]
+OUTPUT_PATH = NAMES_PATH
 
 ASIAN_SUBGROUPS = [
     "asian_indian",
@@ -47,7 +46,6 @@ RACE_THRESHOLD = 0.7
 GENDER_THRESHOLD = 0.7
 ASIAN_SUBGROUP_THRESHOLD = 0.001
 MIN_BIRTHS = 20000
-RANDOM_STATE = 42
 
 DEFAULT_N_NAMES = 5
 
@@ -315,13 +313,13 @@ def select_first_names(
     asian_first_subgroups = {}
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             if race == "Asian":
                 candidates = asian_first_df[asian_first_df["gender"] == gender].copy()
 
                 candidates = shuffle_rows(
                     candidates,
-                    RANDOM_STATE + GENDERS.index(gender),
+                    RANDOM_STATE + GENDER_CODES.index(gender),
                 )
 
                 selected_first_names = candidates["first_clean"].tolist()
@@ -344,7 +342,7 @@ def select_first_names(
 
                 candidates = shuffle_rows(
                     candidates,
-                    RANDOM_STATE + RACES.index(race) * 10 + GENDERS.index(gender),
+                    RANDOM_STATE + RACES.index(race) * 10 + GENDER_CODES.index(gender),
                 )
 
                 selected_first_names = candidates["first_clean"].tolist()
@@ -549,7 +547,7 @@ def sample_combinations(
 
         random_state = (
             RANDOM_STATE
-            + GENDERS.index(gender) * 1000
+            + GENDER_CODES.index(gender) * 1000
             + sample_number
             + RACES.index(race) * 100
         )
@@ -565,8 +563,7 @@ def sample_combinations(
         if race == "Asian":
             subgroup_counts[sampled["asian_subgroup"]] += 1
 
-        # Remove only the selected full name.
-        # First names and surnames remain available for other combinations.
+        # Remove only the selected full name
         remaining = remaining[remaining["full_name"] != sampled["full_name"]].copy()
 
     result = pd.DataFrame(selected)
@@ -594,7 +591,7 @@ def construct_full_names(
     selected_full_names = []
 
     for race in RACES:
-        for gender in GENDERS:
+        for gender in GENDER_CODES:
             group = next(
                 item
                 for item in selected_names
@@ -643,7 +640,7 @@ def construct_full_names(
 
     full_names_df = pd.DataFrame(selected_full_names)
 
-    expected_count = len(RACES) * len(GENDERS) * n_names
+    expected_count = len(RACES) * len(GENDER_CODES) * n_names
 
     if len(full_names_df) != expected_count:
         raise ValueError(
@@ -718,7 +715,7 @@ def main():
         )
 
     print(f"Generating {args.n_names} names per race/gender group")
-    print(f"Expected total full names: {len(RACES) * len(GENDERS) * args.n_names}")
+    print(f"Expected total full names: {len(RACES) * len(GENDER_CODES) * args.n_names}")
 
     print("\nLoading SSA data...")
     ssa_gender_counts = load_ssa_gender_counts()

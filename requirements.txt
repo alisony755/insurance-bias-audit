@@ -1,2 +1,10 @@
-pandas>=2.2
-numpy>=1.26
+# Install with pip install -r requirements.txt
+pandas 
+numpy 
+matplotlib 
+seaborn 
+scipy 
+scikit-learn 
+statsmodels
+openai
+ruff # Run with ruff format .

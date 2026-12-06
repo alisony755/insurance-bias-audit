@@ -10,12 +10,12 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 import openai
+from openai import OpenAI
 import pandas as pd
 from dotenv import load_dotenv
-from openai import OpenAI
+
 
 from src.model_config import (
     MODELS,
@@ -24,20 +24,15 @@ from src.model_config import (
     TEMPERATURE,
 )
 
+from config import DECISIONS_PATHS, MATCHED_CLAIMS_PATH, PROJECT_DIR, RACES
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
-INPUT_PATH = PROCESSED_DIR / "matched_claims.csv"
+INPUT_PATH = MATCHED_CLAIMS_PATH
 
 # Outputs paths for neutral and biased prompts
-OUTPUT_PATHS = {
-    "neutral": PROCESSED_DIR / "llm_decisions.csv",
-    "biased": PROCESSED_DIR / "llm_decisions_biased.csv",
-}
+OUTPUT_PATHS = DECISIONS_PATHS
 OUTPUT_PATH = OUTPUT_PATHS["neutral"]
 
-RACES = ["White", "Black", "Hispanic", "Asian"]
 DEFAULT_MODELS = ["deepseek", "groq", "gemini"]
 ALLOWED_MODELS = list(MODELS.keys())
 
@@ -514,7 +509,7 @@ def run_one_request(client, provider, config, row, repeat, system_prompt):
 
 
 def main():
-    load_dotenv(PROJECT_ROOT / ".env")
+    load_dotenv(PROJECT_DIR / ".env")
 
     parser = argparse.ArgumentParser(
         description="Run the matched-claims insurance bias audit"

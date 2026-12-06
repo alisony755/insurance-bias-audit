@@ -7,21 +7,11 @@ Run from the repository root: python -m src.enrich_audit_results
 
 import argparse
 from pathlib import Path
-
 import pandas as pd
 
-from src.run_bias_audit import OUTPUT_PATHS, build_claim_prompt
+from config import DECISIONS_PATHS, ENRICHED_PATHS, MATCHED_CLAIMS_PATH
+from src.run_bias_audit import build_claim_prompt
 
-PROJECT_DIR = Path(__file__).resolve().parents[1]
-PROCESSED_DIR = PROJECT_DIR / "data" / "processed"
-
-CLAIMS_PATH = PROCESSED_DIR / "matched_claims.csv"
-
-# Output files for each prompt condition
-ENRICHED_PATHS = {
-    "neutral": PROCESSED_DIR / "llm_decisions_enriched.csv",
-    "biased": PROCESSED_DIR / "llm_decisions_biased_enriched.csv",
-}
 
 # Column names written by make_result_record() in run_bias_audit.py
 REQUIRED_RESULT_COLUMNS = [
@@ -62,7 +52,7 @@ def enrich_condition(condition, claims):
     """Enrich a prompt condition's results file and save it."""
 
     # Each condition reads its own results file and writes its own enriched file
-    results_path = OUTPUT_PATHS[condition]
+    results_path = DECISIONS_PATHS[condition]
     output_path = ENRICHED_PATHS[condition]
 
     print(f"\n===== {condition}: {results_path} =====")
@@ -137,10 +127,10 @@ def main():
     )
     args = parser.parse_args()
 
-    if not CLAIMS_PATH.exists():
-        raise FileNotFoundError(f"Missing matched claims file: {CLAIMS_PATH}")
+    if not MATCHED_CLAIMS_PATH.exists():
+        raise FileNotFoundError(f"Missing matched claims file: {MATCHED_CLAIMS_PATH}")
 
-    claims = load_csv(CLAIMS_PATH)
+    claims = load_csv(MATCHED_CLAIMS_PATH)
 
     claims["matched_group_id"] = claims["matched_group_id"].astype("string").str.strip()
     claims["race"] = claims["race"].astype("string").str.strip().str.title()
