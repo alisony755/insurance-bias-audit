@@ -142,15 +142,18 @@ def run():
     )
     demographic.to_csv(OUTPUT_DIR / "consistency_by_demographic_group.csv", index=False)
 
-    fig, axes = plt.subplots(1, 2, figsize=(17, 6), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(18, 6), sharey=True)
 
-    for ax, condition in zip(axes, PROMPT_ORDER):
+    for index, (ax, condition) in enumerate(zip(axes, PROMPT_ORDER)):
         subset = demographic[demographic["prompt_condition"] == condition]
         matrix = subset.pivot(
             index="model_name",
             columns="race_gender",
             values="perfect_consistency",
         ).reindex(index=models, columns=RACE_GENDER_ORDER)
+
+        # Only the last heatmap gets a colorbar, so it doesn't crowd the other plot
+        is_last = index == len(PROMPT_ORDER) - 1
 
         sns.heatmap(
             matrix * 100,
@@ -159,12 +162,26 @@ def run():
             cmap="YlGnBu",
             vmin=0,
             vmax=100,
+            cbar=is_last,
             cbar_kws={"label": "Perfect consistency (%)"},
             ax=ax,
         )
         ax.set_title(f"{condition} Prompt")
         ax.set_xlabel("Race & Gender")
-        ax.set_ylabel("Model")
+
+        # Keep model names horizontal so they don't overlap
+        ax.tick_params(axis="y", rotation=0)
+
+        # Angle race/gender labels so they fit under each column
+        ax.tick_params(axis="x", rotation=45)
+        for label in ax.get_xticklabels():
+            label.set_horizontalalignment("right")
+
+        if index == 0:
+            ax.set_ylabel("Model")
+        else:
+            ax.set_ylabel("")
+            ax.tick_params(axis="y", labelleft=False)
 
     fig.suptitle("Decision Consistency by Demographic Group", fontsize=20)
     fig.tight_layout()
