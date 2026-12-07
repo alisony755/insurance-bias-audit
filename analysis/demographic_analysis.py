@@ -2,7 +2,8 @@
 Visualizes how claim decision outcomes and approved amounts
 vary by race and gender for different LLMs.
 
-Run with python -m analysis.demographic_analysis
+Run from the repository root:
+    python -m analysis.demographic_analysis
 """
 
 from pathlib import Path
@@ -165,6 +166,7 @@ def run_paired_ttests(paired, group_columns, output_path):
             results[column.replace("_value", "_adjusted")] = np.nan
             if valid.any():
                 results.loc[valid, column.replace("_value", "_adjusted")] = (
+                    # Apply Holm–Bonferroni method to limit the chance of false positives
                     multipletests(results.loc[valid, column], method="holm")[1]
                 )
 

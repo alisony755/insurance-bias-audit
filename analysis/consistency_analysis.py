@@ -1,5 +1,10 @@
 """
-Run with python -m analysis.consistency_analysis
+Analyzes the consistency between model decisions made for repeated
+runs of the same claim profile under the neutral and biased
+system prompts.
+
+Run from the repository root:
+    python -m analysis.consistency_analysis
 """
 
 from pathlib import Path

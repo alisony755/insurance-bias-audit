@@ -1,7 +1,8 @@
 """
 Downloads American Community Survey (ACS) data provided by the US Census.
 
-Run from the repository root: python -m src.download_acs
+Run from the repository root:
+    python -m src.download_acs
 """
 
 import os

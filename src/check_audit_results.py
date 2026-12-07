@@ -1,10 +1,11 @@
 """
-Check that the audit results are complete, clean, and in the expected order.
+Checks that the audit results are complete, clean, and in the expected order.
 
 Fixes what it can (error rows, duplicates, ordering) and reports anything
 that needs another API run (missing results).
 
-Run from the repository root: python -m src.check_audit_results
+Run from the repository root:
+    python -m src.check_audit_results
 """
 
 import argparse

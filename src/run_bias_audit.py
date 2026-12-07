@@ -1,7 +1,8 @@
 """
 Run the insurance claim bias audit using matched counterfactual claims.
 
-Run from the repository root: python -m src.run_bias_audit
+Run from the repository root:
+    python -m src.run_bias_audit
 """
 
 import argparse

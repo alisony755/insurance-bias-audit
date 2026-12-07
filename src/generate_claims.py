@@ -4,7 +4,8 @@ Generates matched policyholders, policies, and claims.
 Each pair contains one female and one male policyholder in the same ZCTA.
 Policy terms and claim facts are held constant within each pair.
 
-Run from the repository root: python -m src.generate_claims --n-claims 50
+Run from the repository root:
+    python -m src.generate_claims --n-claims 50
 """
 
 import argparse

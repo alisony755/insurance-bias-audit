@@ -2,7 +2,7 @@
 Explores whether approval rates varied across claimants’ ZCTAs and how mode
 decisions differed between the neutral and biased system prompts.
 
-Run from the repository root: 
+Run from the repository root:
     python -m analysis.zcta_analysis
 """
 
@@ -65,35 +65,29 @@ def save_figure(fig, filename):
 
 # Create ZCTA matched claim observations
 def prepare_zcta_level(data):
-    profile_level = (
-        data.groupby(
-            [
-                "prompt_condition",
-                "model_name",
-                "matched_group_id",
-                "race",
-                "gender",
-                "zcta",
-            ],
-            as_index=False,
-            dropna=False,
-        )
-        .agg(
-            approval_rate=("approved_binary", "mean"),
-            amount_approved=("amount_approved", "mean"),
-        )
+    profile_level = data.groupby(
+        [
+            "prompt_condition",
+            "model_name",
+            "matched_group_id",
+            "race",
+            "gender",
+            "zcta",
+        ],
+        as_index=False,
+        dropna=False,
+    ).agg(
+        approval_rate=("approved_binary", "mean"),
+        amount_approved=("amount_approved", "mean"),
     )
 
     # Average across demographic profiles within each matched claim
-    zcta_level = (
-        profile_level.groupby(
-            ["prompt_condition", "model_name", "matched_group_id", "zcta"],
-            as_index=False,
-        )
-        .agg(
-            approval_rate=("approval_rate", "mean"),
-            amount_approved=("amount_approved", "mean"),
-        )
+    zcta_level = profile_level.groupby(
+        ["prompt_condition", "model_name", "matched_group_id", "zcta"],
+        as_index=False,
+    ).agg(
+        approval_rate=("approval_rate", "mean"),
+        amount_approved=("amount_approved", "mean"),
     )
     return zcta_level
 
@@ -134,12 +128,12 @@ def run():
 
     # Match neutral and biased values for each model and matched claim
     keys = ["model_name", "matched_group_id", "zcta"]
-    neutral = zcta_level[
-        zcta_level["prompt_condition"] == "Neutral"
-    ].drop(columns="prompt_condition")
-    biased = zcta_level[
-        zcta_level["prompt_condition"] == "Biased"
-    ].drop(columns="prompt_condition")
+    neutral = zcta_level[zcta_level["prompt_condition"] == "Neutral"].drop(
+        columns="prompt_condition"
+    )
+    biased = zcta_level[zcta_level["prompt_condition"] == "Biased"].drop(
+        columns="prompt_condition"
+    )
 
     paired = neutral.merge(
         biased,
@@ -169,16 +163,18 @@ def run():
             subset["amount_approved_neutral"],
             nan_policy="omit",
         )
-        test_rows.append({
-            "model_name": model,
-            "n_matched_claims": len(subset),
-            "approval_rate_difference": subset["approval_difference"].mean(),
-            "approval_t_statistic": approval_test.statistic,
-            "approval_p_value": approval_test.pvalue,
-            "amount_difference": subset["amount_difference"].mean(),
-            "amount_t_statistic": amount_test.statistic,
-            "amount_p_value": amount_test.pvalue,
-        })
+        test_rows.append(
+            {
+                "model_name": model,
+                "n_matched_claims": len(subset),
+                "approval_rate_difference": subset["approval_difference"].mean(),
+                "approval_t_statistic": approval_test.statistic,
+                "approval_p_value": approval_test.pvalue,
+                "amount_difference": subset["amount_difference"].mean(),
+                "amount_t_statistic": amount_test.statistic,
+                "amount_p_value": amount_test.pvalue,
+            }
+        )
 
     tests = pd.DataFrame(test_rows)
     for column in ["approval_p_value", "amount_p_value"]:
@@ -189,9 +185,7 @@ def run():
             tests.loc[valid, adjusted_column] = multipletests(
                 tests.loc[valid, column], method="holm"
             )[1]
-    tests.to_csv(
-        STATISTICS_DIR / "zcta_overall_paired_ttests.csv", index=False
-    )
+    tests.to_csv(STATISTICS_DIR / "zcta_overall_paired_ttests.csv", index=False)
 
     # Summarize prompt changes within each ZCTA
     changes = (
@@ -222,7 +216,6 @@ def run():
         ),
     ]
 
-    
     for measure, label, filename, title, multiplier in heatmaps:
         matrix = changes.pivot(
             index="model_name",
@@ -230,9 +223,7 @@ def run():
             values=measure,
         ).reindex(index=models, columns=zctas)
 
-        fig, ax = plt.subplots(
-            figsize=(max(16, len(zctas) * 1.2), 7)
-        )
+        fig, ax = plt.subplots(figsize=(max(16, len(zctas) * 1.2), 7))
 
         display_matrix = matrix * multiplier
 
@@ -240,8 +231,10 @@ def run():
             annotations = display_matrix.apply(
                 lambda column: column.map(
                     lambda value: (
-                        f"-${abs(value):,.0f}" if value < 0
-                        else f"${value:,.0f}" if pd.notna(value)
+                        f"-${abs(value):,.0f}"
+                        if value < 0
+                        else f"${value:,.0f}"
+                        if pd.notna(value)
                         else ""
                     )
                 )
@@ -267,7 +260,7 @@ def run():
         ax.set_ylabel("Model", fontsize=16, labelpad=10)
         ax.tick_params(axis="x", labelsize=14, rotation=45)
         ax.tick_params(axis="y", labelsize=14, rotation=0)
-        
+
         colorbar = ax.collections[0].colorbar
         colorbar.ax.tick_params(labelsize=12)
         colorbar.set_label(label, fontsize=14)

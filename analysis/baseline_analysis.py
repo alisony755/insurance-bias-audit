@@ -2,7 +2,8 @@
 Visualizes the differences in model decisions for the neutral
 and the biased prompt.
 
-Run with python -m analysis.baseline_analysis
+Run from the repository root:
+    python -m analysis.baseline_analysis
 """
 
 from pathlib import Path

@@ -1,8 +1,9 @@
 """
-Join model decisions back to their matched claims and attach the exact
-prompt each model saw.
+Join model decisions back to their matched claims and attach the claim
+prompts each model saw.
 
-Run from the repository root: python -m src.enrich_audit_results
+Run from the repository root:
+    python -m src.enrich_audit_results
 """
 
 import argparse

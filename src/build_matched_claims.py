@@ -1,7 +1,8 @@
 """
 Build 4 race variants for every generated underlying claim.
 
-Run from the repository root: python -m src.build_matched_claims --n-claims 50
+Run from the repository root:
+    python -m src.build_matched_claims --n-claims 50
 """
 
 import argparse
