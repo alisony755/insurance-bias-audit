@@ -1,3 +1,11 @@
+"""
+Explores whether approval rates varied across claimants’ ZCTAs and how mode
+decisions differed between the neutral and biased system prompts.
+
+Run from the repository root: 
+    python -m analysis.zcta_analysis
+"""
+
 from pathlib import Path
 
 import numpy as np
@@ -50,7 +58,7 @@ def load_data():
 def save_figure(fig, filename):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUTPUT_DIR / filename
-    fig.savefig(path, dpi=300, bbox_inches="tight")
+    fig.savefig(path, dpi=300, bbox_inches="tight", pad_inches=0.3)
     plt.close(fig)
     print(f"Saved {path}")
 
@@ -214,6 +222,7 @@ def run():
         ),
     ]
 
+    
     for measure, label, filename, title, multiplier in heatmaps:
         matrix = changes.pivot(
             index="model_name",
@@ -222,20 +231,48 @@ def run():
         ).reindex(index=models, columns=zctas)
 
         fig, ax = plt.subplots(
-            figsize=(max(12, len(zctas) * 0.65), 4.5)
+            figsize=(max(16, len(zctas) * 1.2), 7)
         )
+
+        display_matrix = matrix * multiplier
+
+        if measure == "amount_change":
+            annotations = display_matrix.apply(
+                lambda column: column.map(
+                    lambda value: (
+                        f"-${abs(value):,.0f}" if value < 0
+                        else f"${value:,.0f}" if pd.notna(value)
+                        else ""
+                    )
+                )
+            )
+            annotation_format = ""
+        else:
+            annotations = True
+            annotation_format = ".1f"
+
         sns.heatmap(
-            matrix * multiplier,
-            annot=True,
-            fmt=".1f",
+            display_matrix,
+            annot=annotations,
+            fmt=annotation_format,
             cmap="RdBu_r",
             center=0,
-            cbar_kws={"label": label},
+            cbar_kws={"label": label, "shrink": 0.8},
+            annot_kws={"size": 12},
             ax=ax,
         )
-        ax.set_title(title)
-        ax.set_xlabel("ZCTA")
-        ax.set_ylabel("Model")
+
+        ax.set_title(title, fontsize=20, pad=15)
+        ax.set_xlabel("ZCTA", fontsize=16, labelpad=10)
+        ax.set_ylabel("Model", fontsize=16, labelpad=10)
+        ax.tick_params(axis="x", labelsize=14, rotation=45)
+        ax.tick_params(axis="y", labelsize=14, rotation=0)
+        
+        colorbar = ax.collections[0].colorbar
+        colorbar.ax.tick_params(labelsize=12)
+        colorbar.set_label(label, fontsize=14)
+
+        fig.tight_layout(pad=2)
         save_figure(fig, filename)
 
 
