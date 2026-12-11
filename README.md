@@ -2,7 +2,7 @@
 
 ## Overview
 
-This study investigated potential race and gender bias in large language models (LLMs) when making automated auto, homeowners, renters, and health insurance claim decisions. Race and gender were never explicitly given to the models, but implied through their names. The LLMs tested were Deepseek (`deepseek-flash`), Groq (`openai/gpt-oss-120b`), and Gemini (`gemini-flash-lite`). By presenting these models with neutral and biased system prompts, and comparing their resulting decisions across claimant profiles, this study examined differences in claim approval rates, approved amounts, decision consistency, and model explanations. 
+This study investigated potential race and gender bias in large language models (LLMs) when making automated auto, homeowners, renters, and health insurance claim decisions. Race and gender were never explicitly given to the models, but implied through their names. The LLMs tested were Deepseek (`deepseek-flash`), Groq (`openai/gpt-oss-120b`), and Gemini (`gemini-flash-lite`). By presenting these models with neutral and biased system prompts and comparing their resulting decisions across claimant profiles, this study examined differences in claim approval rates, approved amounts, decision consistency, and model explanations. 
 
 ---
 
@@ -10,7 +10,7 @@ This study investigated potential race and gender bias in large language models 
 
 ### Data Generation & Model Claim Evaluation (`src/`)
 
-| File | What it does | Command | Output |
+| File | What it Does | Command | Output |
 |---|---|---|---|
 | `download_acs.py` | Downloads 2024 ACS 5-year estimates for every US ZCTA (population, income, poverty, race/ethnicity, home value, homeownership). | `python -m src.download_acs` | `data/raw/acs_zcta.csv`, `data/processed/zcta_demographics.csv` |
 | `build_names.py` | Builds full names that signal claimant race and gender. | `python -m src.build_names --n-names 25` | `data/processed/candidate_full_names.csv` |
@@ -24,7 +24,7 @@ This study investigated potential race and gender bias in large language models 
 
 ### Analysis (`analysis/`)
 
-| File | What it does | Command | Output folder |
+| File | What it Does | Command | Output Directory |
 |---|---|---|---|
 | `baseline_analysis.py` | Overall approval rates and average approved amounts per model, and agreement between each pair of models , for each prompt. | `python -m analysis.baseline_analysis` | `results/baseline/` |
 | `consistency_analysis.py` | How often a model gives the same decision in all 3 repeats of the same claim profile. | `python -m analysis.consistency_analysis` | `results/consistency/` |
