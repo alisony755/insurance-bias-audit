@@ -8,3 +8,5 @@ scikit-learn
 statsmodels
 openai
 ruff # Run with ruff format .
+requests
+python-dotenv

@@ -1,3 +1,9 @@
+"""
+Contains configuration details for Deepseek, Groq, and Gemini
+API providers used, as well as the neutral and biased
+system prompts.
+"""
+
 import os
 from dotenv import load_dotenv
 

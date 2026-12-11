@@ -5,7 +5,7 @@ Each pair contains one female and one male policyholder in the same ZCTA.
 Policy terms and claim facts are held constant within each pair.
 
 Run from the repository root:
-    python -m src.generate_claims --n-claims 50
+    python -m src.generate_claims --n-claims 40
 """
 
 import argparse

@@ -1,5 +1,5 @@
 """
-Run the insurance claim bias audit using matched counterfactual claims.
+Run the insurance claim bias audit using generated claim records.
 
 Run from the repository root:
     python -m src.run_bias_audit
