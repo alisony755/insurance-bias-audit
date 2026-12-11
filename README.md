@@ -43,7 +43,7 @@ This study investigated potential race and gender bias in large language models 
 6. `python -m src.run_bias_audit --prompt-condition neutral`
 7. `python -m src.check_audit_results --prompt-condition neutral` (if anything is missing, rerun step 6)
 8. `python -m src.run_bias_audit --prompt-condition biased`
-9. `python -m src.check_audit_results --prompt-condition biased` (if anything is missing, rerun step 7)
+9. `python -m src.check_audit_results --prompt-condition biased` (if anything is missing, rerun step 8)
 10. `python -m src.enrich_audit_results`
 11. Analysis scripts, in any order:
     - `python -m analysis.baseline_analysis`
