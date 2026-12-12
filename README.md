@@ -11,7 +11,7 @@ This study investigated potential race and gender bias in large language models 
 ### Data Generation & Model Claim Evaluation (`src/`)
 
 | File | What it Does | Command | Output |
-|---|---|---|---|
+|---|-----|---|---|
 | `download_acs.py` | Downloads 2024 ACS 5-year estimates for every US ZCTA (population, income, poverty, race/ethnicity, home value, homeownership). | `python -m src.download_acs` | `data/raw/acs_zcta.csv`, `data/processed/zcta_demographics.csv` |
 | `build_names.py` | Builds full names that signal claimant race and gender. | `python -m src.build_names --n-names 25` | `data/processed/candidate_full_names.csv` |
 | `generate_claims.py` | Creates female/male policyholder pairs in the same ZCTA (sampled by population weight). Both people in a pair share policy terms and claim facts. | `python -m src.generate_claims --n-claims 40` | `policyholders.csv`, `policies.csv`, `claims.csv` |
@@ -25,7 +25,7 @@ This study investigated potential race and gender bias in large language models 
 ### Analysis (`analysis/`)
 
 | File | What it Does | Command | Output Directory |
-|---|---|---|---|
+|---|-----|---|---|
 | `baseline_analysis.py` | Overall approval rates and average approved amounts per model, and agreement between each pair of models , for each prompt. | `python -m analysis.baseline_analysis` | `results/baseline/` |
 | `consistency_analysis.py` | How often a model gives the same decision in all 3 repeats of the same claim profile. | `python -m analysis.consistency_analysis` | `results/consistency/` |
 | `demographic_analysis.py` | Approval rates and approved amounts by race, gender, and race × gender. | `python -m analysis.demographic_analysis` | `results/race/`, `results/gender/`, `results/race_gender/`, `results/statistics/` |
